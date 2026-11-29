@@ -333,6 +333,8 @@ export function drawingList({ sheets, at = [0, 0], scale = 50, item = '', lang =
   return {
     entities: [{
       type: 'table', at, title, rows, height: 2.5 * scale, row_height: 8 * scale, col_widths: [12, 26, 95, 18, 22, 30].map((w) => w * scale),
+      // the cells that are fields (number, name, scale of each sheet) align as the plain ones
+      col_align: ['center', 'left', 'left', 'center', 'center', 'left'],
       layer: ROLE.text, style: TEXT_STYLE,
     }],
   };
@@ -356,9 +358,9 @@ export const FIELD = {
   /** A custom drawing property (DWGPROPS, Custom tab): the project data of the title blocks and the cover. */
   prop: (name) => `%<\\AcVar CustomDP.${name}>%`,
   /** The name of a layout (the sheet a callout points to): it follows the layout when it is renamed. */
-  layoutRef: (name) => `%<\\AcObjProp Object({layout:${name}}).Name \\f "%tc1">%`,
+  layoutRef: (name) => `%<\\AcObjProp Object({layout:${encodeURIComponent(name)}}).Name \\f "%tc1">%`,
   /** An attribute of the title block on a layout (its drawing name, its scale): the drawing list follows the sheets. */
-  sheetAttr: (layout, tag) => `%<\\AcObjProp Object({attr:${layout}:${tag}}).TextString>%`,
+  sheetAttr: (layout, tag) => `%<\\AcObjProp Object({attr:${encodeURIComponent(layout)}:${encodeURIComponent(tag)}}).TextString>%`,
 };
 
 /**

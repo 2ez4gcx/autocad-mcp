@@ -86,10 +86,12 @@ namespace AcadMcp
                 using (var tr = db.TransactionManager.StartOpenCloseTransaction())
                 {
                     var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+                    // the name comes URI-encoded (a layout name may hold braces or colons)
+                    string want = Uri.UnescapeDataString(m.Groups[1].Value);
                     foreach (DBDictionaryEntry e in dict)
-                        if (e.Key.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) return ObjId(e.Value);
+                        if (e.Key.Equals(want, StringComparison.OrdinalIgnoreCase)) return ObjId(e.Value);
                 }
-                throw new McpError("field: no layout " + m.Groups[1].Value);
+                throw new McpError("field: no layout " + Uri.UnescapeDataString(m.Groups[1].Value));
             });
             // {attr:LAYOUT:TAG}: the attribute TAG of the title block on that layout (its name, its scale...)
             code = System.Text.RegularExpressions.Regex.Replace(code, @"\{attr:([^}:]+):([^}:]+)\}", m =>
@@ -97,21 +99,22 @@ namespace AcadMcp
                 using (var tr = db.TransactionManager.StartOpenCloseTransaction())
                 {
                     var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+                    string layName = Uri.UnescapeDataString(m.Groups[1].Value), tag = Uri.UnescapeDataString(m.Groups[2].Value);
                     foreach (DBDictionaryEntry e in dict)
                     {
-                        if (!e.Key.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!e.Key.Equals(layName, StringComparison.OrdinalIgnoreCase)) continue;
                         var lay = (Layout)tr.GetObject(e.Value, OpenMode.ForRead);
                         var space = (BlockTableRecord)tr.GetObject(lay.BlockTableRecordId, OpenMode.ForRead);
                         foreach (ObjectId id in space)
                         {
                             if (!(tr.GetObject(id, OpenMode.ForRead) is BlockReference br)) continue;
                             foreach (ObjectId aid in br.AttributeCollection)
-                                if (tr.GetObject(aid, OpenMode.ForRead) is AttributeReference ar && ar.Tag.Equals(m.Groups[2].Value, StringComparison.OrdinalIgnoreCase)) return ObjId(aid);
+                                if (tr.GetObject(aid, OpenMode.ForRead) is AttributeReference ar && ar.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase)) return ObjId(aid);
                         }
-                        throw new McpError("field: layout " + m.Groups[1].Value + " has no attribute " + m.Groups[2].Value);
+                        throw new McpError("field: layout " + layName + " has no attribute " + tag);
                     }
                 }
-                throw new McpError("field: no layout " + m.Groups[1].Value);
+                throw new McpError("field: no layout " + Uri.UnescapeDataString(m.Groups[1].Value));
             });
             return System.Text.RegularExpressions.Regex.Replace(code, @"\{h:([0-9A-Fa-f]+)\}", m =>
             {
@@ -895,7 +898,8 @@ namespace AcadMcp
                         // a quantity that follows the drawing: object properties, sums (AcExpr) of them, formulas of cells
                         cell.TextString = ResolveField(_db, fieldCode);
                         cell.TextHeight = th;
-                        cell.Alignment = CellAlignment.MiddleRight;
+                        // a quantity right-aligned, unless the table aligns that column (a name, a sheet number)
+                        cell.Alignment = ColAlign(colAlign, c) ?? CellAlignment.MiddleRight;
                         continue;
                     }
                     if (c < row.Count && row[c] is Dictionary<string, object> bd && bd.ContainsKey("block"))

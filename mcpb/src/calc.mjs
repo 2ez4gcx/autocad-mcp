@@ -1102,7 +1102,8 @@ export function structuralCalc({ spec, rooms = {}, concrete = 'B20', steel = 'CB
       stairs.push({ floor: f.name, index: k, L: r2(L), q: r2(q), M, waist, main, dist, ok: need.ok && main.ok });
     }
     // straight and L stairs: each flight a simply supported strip over its run (an L flight with half the landing)
-    const flights = straightFlights(f.spec.stairs, f.height);
+    const flights = straightFlights(f.spec.stairs, f.height).filter((q) => q.storey);
+    for (const q of flights.filter((x) => x.rotated && x.part === 0)) warnings.push(`stair of ${f.name}: a flight not along the axes: its well in the slab above is taken as its bounding box`);
     const byStair = new Map();
     for (const fl of flights) byStair.set(fl.of, [...(byStair.get(fl.of) ?? []), fl]);
     for (const [of, parts] of byStair) {

@@ -24,7 +24,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/2ez4gcx/autocad-mcp/releases/download/v1.6.0/autocad-mcp-1.6.0.mcpb",
       "version": "1.6.0",
-      "fileSha256": "e8ebbcf4ccacbe4853cf5840a8899d261d30ec1960a9a4ccb2e88a14fd1a3741",
+      "fileSha256": "fbfda6356fab62a608434f5dcdf6294dcaa95b10b70ce8732fd6193b62821591",
       "transport": {
         "type": "stdio"
       },

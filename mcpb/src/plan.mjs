@@ -356,7 +356,8 @@ export function expandStairs(stairs) {
   const out = [];
   (stairs || []).forEach((st, i) => {
     if (st?.type !== 'l') {
-      out.push(st);
+      // a straight flight knows the stair of the description it comes from (its waist, its design)
+      out.push(st && typeof st === 'object' && st.type !== 'u' && st.type !== 'spiral' ? { ...st, of: st.of ?? i } : st);
       return;
     }
     const name = `stairs[${i}]`;
@@ -367,7 +368,7 @@ export function expandStairs(stairs) {
     const n1 = Math.round(num(tr[0], `${name}.treads[0]`, { positive: true })), n2 = Math.round(num(tr[1], `${name}.treads[1]`, { positive: true }));
     if (st.turn !== undefined && !['left', 'right'].includes(st.turn)) throw new PlanError(`${name}.turn must be left or right`);
     const turn = st.turn === 'right' ? -1 : 1, T = n1 + n2 + 2;
-    const base = { width: w, going: g, ...(st.height !== undefined ? { height: st.height } : {}), of: i };
+    const base = { width: w, going: g, ...(st.height !== undefined ? { height: st.height } : {}), ...(st.waist !== undefined ? { waist: st.waist } : {}), of: i };
     const C = add(start, mul(u, n1 * g + w / 2)), u2 = mul(n, turn);
     out.push({ ...base, start: P(start), direction: dir, treads: n1, risers: n1 + 1, rise_share: (n1 + 1) / T, rise_from: 0, ...(st.label !== undefined ? { label: st.label } : {}) });
     out.push({ ...base, start: P(add(start, mul(u, n1 * g))), direction: dir, treads: 1, going: w, risers: 0, rise_share: 0, rise_from: (n1 + 1) / T, landing: true, label: '' });
@@ -399,6 +400,12 @@ export function straightFlights(stairs, height) {
       of: st.of ?? i, part: out.filter((x) => (x.of ?? -1) === (st.of ?? i)).length, start: st.start, u, n, w, k, going, run, risers, rise,
       riser: risers > 0 ? rise / risers : 0, z: full * (st.rise_from ?? 0), landing: !!st.landing, at, poly,
       box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], slope: st.landing ? run : Math.hypot(run, rise),
+      ...(st.waist !== undefined ? { waist: Number(st.waist) } : {}),
+      // a stair from floor to floor (its rise the storey's, within 10 %): it opens the slab above and is an RC stair;
+      // a few steps on a floor (a stair with a lower height) are not
+      storey: full >= 0.9 * height,
+      // a flight not along the axes: its well is taken as its bounding box
+      rotated: !(Math.abs(u[0]) < 1e-6 || Math.abs(u[1]) < 1e-6),
     });
   });
   return out;
@@ -406,7 +413,7 @@ export function straightFlights(stairs, height) {
 
 /** The wells the straight, L and spiral stairs of a floor open in the slab above them: [[x0, y0, x1, y1]]. */
 export function stairWells(stairs, height) {
-  const wells = straightFlights(stairs, height).map((f) => f.box);
+  const wells = straightFlights(stairs, height).filter((f) => f.storey).map((f) => f.box);
   (stairs || []).forEach((st, i) => {
     if (st?.type !== 'spiral') return;
     try {
@@ -1043,6 +1050,13 @@ export function buildPlan(spec) {
   });
 
   // ---- stairs (straight flights): outline, treads, walking line with arrow, UP label
+  // straight and L stairs from floor to floor: risers over 185 are steep (as the U stairs are told)
+  const warned = new Set();
+  for (const fl of straightFlights(spec.stairs, floorH)) {
+    if (!fl.storey || fl.landing || fl.riser <= 185 || warned.has(fl.of)) continue;
+    warned.add(fl.of);
+    notes.push(`stairs[${fl.of}]: riser ${Math.round(fl.riser)} mm is high (150 to 180 usual): give more treads`);
+  }
   expandStairs(spec.stairs).forEach((st, i) => {
     if (st.type === 'u') return;
     const name = `stairs[${st.of ?? i}]`;

@@ -65,7 +65,8 @@ export function ruleFile(file) {
 
 // the default of every bill: AUTOCAD_MCP_RULES (a rule set name or the path of a JSON file), else Phụ lục VI
 const envRules = () => {
-  const v = String(process.env.AUTOCAD_MCP_RULES ?? '').trim();
+  // a path copied with "Copy as path" comes in quotes
+  const v = String(process.env.AUTOCAD_MCP_RULES ?? '').trim().replace(/^["']|["']$/g, '').trim();
   return v && !/^\$\{/.test(v) ? v : null;
 };
 
@@ -76,7 +77,9 @@ export function ruleSet(rules) {
     return d ? ruleSet(d) : RULE_SETS[DEFAULT_RULES];
   }
   if (typeof rules === 'string') {
-    if (/\.json$/i.test(rules.trim())) return ruleSet(ruleFile(rules.trim()));
+    const name = rules.trim().replace(/^["']|["']$/g, '').trim();
+    if (/\.json$/i.test(name)) return ruleSet(ruleFile(name));
+    rules = name;
     const r = RULE_SETS[rules.toUpperCase()];
     if (!r) throw new Error(`rules: unknown rule set "${rules}" (${Object.keys(RULE_SETS).join(', ')}, or the path of a .json rule set file)`);
     return r;

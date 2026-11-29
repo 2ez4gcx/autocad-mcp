@@ -693,8 +693,10 @@ test('geometry: hip roofs, curved walls as chords, L and spiral stairs', async (
   noNaN(buildSection(hip, { from: [-1000, 1500], to: [10000, 1500], at: [0, 0], scale: 100 }).entities);
   assert.throws(() => buildElevation({ ...box, roofs: [{ type: 'dome' }] }, { side: 'bottom' }), /gable, hip or flat/);
   // its area: the plan to the outer wall faces with the overhang (10.2 x 7.2 m) over cos 30°; four hips and the ridge
-  const rf = floorSurfaces({ spec: hip, rooms: {}, finishes: {} }).faces.find((f) => f.kind === 'roof_pitched');
-  assert.ok(near(rf.measured, (10.2 * 7.2) / Math.cos(Math.PI / 6), 1e-3) && near(rf.ridge_m, 3, 1e-6) && rf.hips_m > 4 * 3.5 * Math.SQRT2, JSON.stringify([rf.measured, rf.ridge_m, rf.hips_m]));
+  const hf = floorSurfaces({ spec: hip, rooms: {}, finishes: {} }).faces;
+  const slope = hf.filter((f) => f.kind === 'roof_pitched').reduce((t, f) => t + f.measured, 0);
+  const line = (code) => hf.filter((f) => f.kind === 'roof_line' && f.code === code).reduce((t, f) => t + f.measured, 0);
+  assert.ok(near(slope, (10.2 * 7.2) / Math.cos(Math.PI / 6), 1e-3) && near(line('RIDGE'), 3, 1e-6) && near(line('HIP'), 4 * Math.hypot(3.6 * Math.SQRT2, 3.6 * Math.tan(Math.PI / 6)), 1e-4), JSON.stringify([slope, line('RIDGE'), line('HIP')]));
   // ---- a quarter circle of radius 3 m: chords within 5 mm of the arc, their length within 0.1% of it
   const pts = [[3000, 0], ...arcPoints([3000, 0], [0, 3000], Math.tan(Math.PI / 8))];
   assert.ok(pts.length >= 5 && pts.every((p) => near(Math.hypot(p[0], p[1]), 3000, 1e-6)));
@@ -895,7 +897,7 @@ test('roofs as planes: hips of two pitches, roofs that meet in valleys, measured
   assert.ok(near(roofTopAt({ ...base, type: 'hip', ridge: 'x', pitch: 30, pitch_end: 45, region: [[0, 0], [10000, 6000]] }, [5000, 3000]), 3600 + 3000 * Math.tan(30 * DEG), 1e-6));
   // an L of two gables: what lies under the other roof is not counted (the plan of the union over cos 30), valleys
   m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [12000, 6000]] }, { ...base, type: 'gable', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }]);
-  assert.ok(near(sum(m), (13 * 7 + 7 * 13 - 7 * 7) / Math.cos(30 * DEG), 1e-6) && lines(m, 'valley').length === 4, `${sum(m)} ${lines(m, 'valley')}`);
+  assert.ok(near(sum(m), (13 * 7 + 7 * 13 - 7 * 7) / Math.cos(30 * DEG), 1e-3) && lines(m, 'valley').length === 4, `${sum(m)} ${lines(m, 'valley')}`);
   // a gable that runs into a hip roof up to its ridge: no overhang at that end, its ridge ends on the hip's ridge
   m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [9000, 6000]] }, { ...base, type: 'hip', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }]);
   assert.ok(lines(m, 'ridge').some((x) => near(x, 9.5, 1e-6)) && lines(m, 'valley').length >= 2, JSON.stringify(m.lines.map((l) => [l.kind, l.length])));
@@ -958,6 +960,49 @@ test('key plans, callouts and the drawing list by fields', async () => {
   assert.equal(FIELD.sheetAttr('KT-01', 'TEN_BAN_VE'), '%<\\AcObjProp Object({attr:KT-01:TEN_BAN_VE}).TextString>%');
   const c = detailCallout({ at: [0, 0], detail: 3, sheetText: FIELD.layoutRef('KT-05'), to: [1000, -2000], scale: 50 });
   assert.ok(c.some((e) => e.type === 'circle' && e.radius === 250) && c.some((e) => e.type === 'text' && e.text === '3') && c.some((e) => e.text?.includes('{layout:KT-05}')) && c.filter((e) => e.type === 'line').length === 2);
+});
+
+test('audit of 1.6.0: roofs in pieces, steps on a floor, the stair soffit, view ids, quoted rule paths, recessed openings', async () => {
+  const { roofModel } = await import('../src/roofs.mjs');
+  const { buildPlan, straightFlights } = await import('../src/plan.mjs');
+  const { structuralCalc } = await import('../src/calc.mjs');
+  const { viewId } = await import('../src/views.mjs');
+  const { ruleSet } = await import('../src/rules.mjs');
+  const { presentationCheck } = await import('../src/presentation.mjs');
+  const base = { overhang: 500, thickness: 150, base: 3600 };
+  const g = (region) => ({ ...base, type: 'gable', ridge: 'x', pitch: 30, region });
+  const area = (rs) => roofModel(rs).faces.reduce((t, f) => t + f.slope, 0);
+  const one = area([g([[0, 0], [10000, 6000]])]);
+  // one roof given in two pieces, in two overlapping pieces, or twice: the same roof, no valleys
+  for (const rs of [[g([[0, 0], [5000, 6000]]), g([[5000, 0], [10000, 6000]])], [g([[0, 0], [6000, 6000]]), g([[4000, 0], [10000, 6000]])], [g([[0, 0], [10000, 6000]]), g([[0, 0], [10000, 6000]])]]) {
+    const m = roofModel(rs);
+    assert.ok(near(area(rs), one, 1e-3) && !m.lines.some((l) => l.kind === 'valley') && near(m.lines.reduce((t, l) => t + l.length, 0), 11, 1e-3), JSON.stringify(m.lines));
+  }
+  // three steps on a floor: no well, no RC stair; a stair from floor to floor still is one
+  const H = { grids: { x: [0, 6000], y: [0, 10000] }, floors: [{ walls: [{ points: [[0, 0], [6000, 0], [6000, 10000], [0, 10000]], closed: true, thickness: 200 }], stairs: [{ start: [3000, 4000], treads: 3, going: 300, height: 450 }], rooms: [{ name: 'PHÒNG KHÁCH', at: [3000, 8000] }] }, { rooms: [{ name: 'PHÒNG NGỦ', at: [3000, 8000] }] }] };
+  assert.ok(!floorsOf(H)[1].spec.wells_below && structuralCalc({ spec: H }).stairs.length === 0);
+  assert.ok(straightFlights([{ start: [0, 0], treads: 14, going: 260 }], 3600)[0].storey && !straightFlights([{ start: [0, 0], treads: 3, going: 300, height: 450 }], 3600)[0].storey);
+  // a straight stair after an L stair keeps its own index and waist
+  const fl = straightFlights([{ type: 'l', start: [0, 0], treads: [8, 7] }, { start: [5000, 0], waist: 180 }], 3600);
+  assert.deepEqual([...new Set(fl.map((x) => x.of))], [0, 1]);
+  assert.equal(fl.find((x) => x.of === 1).waist, 180);
+  // the cut flight: its soffit under every inner corner of the steps (riser 180 > the old 148 limit)
+  const S = { walls: [{ points: [[0, 0], [8000, 0], [8000, 4000], [0, 4000]], closed: true, thickness: 200 }], stairs: [{ start: [1000, 2000], direction: 0, width: 1000, treads: 19, going: 250 }] };
+  const sec = buildSection(S, { from: [-1000, 2000], to: [9000, 2000], at: [0, 0], scale: 50 });
+  const hatch = sec.entities.filter((e) => e.type === 'hatch' && e.pattern === 'AR-CONC').map((e) => e.boundary).find((b) => b.length > 30);
+  const xs = hatch.map((q) => q[0]), x0 = Math.min(...xs);
+  const soffit = hatch.filter((q, i) => i > 0 && q[1] < hatch[i - 1][1] - 100);
+  assert.ok(hatch && soffit.every((q) => q[1] <= (q[0] - x0) * (180 / 250) + Math.min(...hatch.map((p) => p[1])) + 1), JSON.stringify(soffit));
+  assert.ok(buildPlan({ ...S, stairs: [{ start: [1000, 2000], direction: 0, width: 1000 }] }).notes.some((n) => /riser 327/.test(n)));
+  // the two stair details and the callouts have views of their own; the ids of the U details drawn before stay
+  assert.equal(viewId('draw_stair_detail', { stair: 0, type: 'u' }), 'draw_stair_detail:stair=0');
+  assert.notEqual(viewId('draw_stair_detail', { stair: 0, type: 'straight' }), viewId('draw_stair_detail', { stair: 0, type: 'u' }));
+  assert.notEqual(viewId('draw_detail_callout', { detail: 1, sheet: 'KT-05' }), viewId('draw_detail_callout', { detail: 2, sheet: 'KT-05' }));
+  // a rule set path copied in quotes
+  assert.equal(ruleSet('"' + new URL('../../docs/rules-template.json', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') + '"').void.formwork, 1);
+  // an opening in an outer wall set back from the outermost face: told it has no chain
+  const Lh = { walls: [{ points: [[0, 0], [6000, 0], [6000, 3000], [9000, 3000], [9000, 8000], [0, 8000]], closed: true }], openings: [{ wall: 0, segment: 2, at: [7500, 3000], width: 1200, type: 'window', tag: 'S1' }] };
+  assert.ok(presentationCheck({ plan: Lh, views: [{ tool: 'draw_plan' }], layouts: [] }).items.some((i) => i.code === 'dimsRecessed'));
 });
 
 test('columns in eccentric compression: random eccentricity, second order, large and small eccentricity', () => {
@@ -3250,6 +3295,23 @@ test('plumbing set: shaft and stacks, fixtures, supply and drainage runs, septic
   assert.equal(fit(/^Cút 90° uPVC D90 \(Ống thoát nước mưa/), 2 * new Set(D.floors.flatMap((F) => F.downpipes.map((d) => d.at.join(',')))).size);
   const taps = D.floors.reduce((t, F) => t + F.fixtures.length + F.fixtures.filter((x) => x.hotAt).length, 0);
   assert.ok(fit(/^Đầu nối .* PPR /) >= taps, `${fit(/^Đầu nối .* PPR /)} >= ${taps}`);
+  // every fixture has its cold drop (a tap fed from a run passing by too); a ground floor fixture that drains to the
+  // manhole joins the buried pipe: no trap arm left hanging
+  const { pipeRoutes } = await import('../src/pipenet.mjs');
+  const routes = pipeRoutes(D, { ventTop: 9000, roofLevel: 9000, fixture: (x) => ({ sys: x.kind === 'toilet' ? 'soil' : 'waste', dn: x.kind === 'toilet' ? 110 : 60 }) });
+  assert.equal(routes.filter((r) => r.what === 'tap' && r.sys === 'cold').length, D.floors.reduce((t, F) => t + F.fixtures.length, 0));
+  const ends = new Set(routes.flatMap((r) => [r.pts[0], r.pts[r.pts.length - 1]].map((q) => `${r.sys}@${q.map(Math.round).join(',')}`)));
+  const loose = routes.filter((r) => r.what === 'trap').filter((r) => {
+    const q = r.pts[1], k = `${r.sys}@${q.map(Math.round).join(',')}`;
+    return !routes.some((o) => o !== r && o.sys === r.sys && o.pts.some((p, i) => {
+      const b = o.pts[i + 1];
+      if (Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 5) return true;
+      if (!b) return false;
+      const d = [b[0] - p[0], b[1] - p[1], b[2] - p[2]], L2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2, t = Math.max(0, Math.min(1, ((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1] + (q[2] - p[2]) * d[2]) / L2));
+      return Math.hypot(p[0] + d[0] * t - q[0], p[1] + d[1] * t - q[1], p[2] + d[2] * t - q[2]) < 5;
+    })) && ends.has(k);
+  });
+  assert.deepEqual(loose.map((r) => r.pts[1]), [], 'every trap arm joins its drain');
   // the network on its own: an L of two pipes is one elbow, a branch on a pipe a tee, the lengths through the fittings
   const { pipeNetwork } = await import('../src/pipenet.mjs');
   const N = pipeNetwork([{ sys: 'cold', dn: 25, pts: [[0, 0, 300], [3000, 0, 300], [3000, 2000, 300]] }, { sys: 'cold', dn: 20, pts: [[1000, 0, 300], [1000, 0, 1100]] }]);

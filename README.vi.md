@@ -251,7 +251,7 @@ Phiên bản: **1.6.0** - [tải tại Releases](https://github.com/2ez4gcx/auto
   - Khung nhìn khóa ở tỷ lệ chuẩn tự chọn cho vừa, đặt phía trên hoặc bên trái khung tên, chỗ nào chứa vừa hình vẽ (cảnh báo nếu tỷ lệ đã chọn làm cắt mất hình). `export_pdf` in các layout ra một file PDF nhiều trang (layout khác khổ giấy thì mỗi khổ một file, ví dụ `bo_A3.pdf`, `bo_A1.pdf`), hoặc in một vùng model space theo tỷ lệ.
 - **Xuất file** (`save_drawing`, `screenshot save_path`): DWG 2018/2013/2010/2007/2004/2000 và DXF; `copy=true` (mặc định khi lưu bản cũ hoặc DXF) ghi một bản sao để gửi đi, bản vẽ đang mở giữ nguyên, ngược lại là Save As; ảnh PNG của bản vẽ tới 4096 px.
 - **`run_lisp`**: khi không có tool phù hợp, Claude chạy AutoLISP (kết quả trả về dạng JSON) trong một nhóm Undo. Code không ghi ra đĩa nên AutoCAD không hỏi bảo mật (SECURELOAD).
-- **Mỗi lần sửa bản vẽ là một bước Undo** (`MCP_<TÊN TOOL>` trong danh sách Undo của AutoCAD). Sửa khung tên (`update_title_blocks`) cũng là một bước: thuộc tính bản vẽ, thuộc tính khung tên từng tờ, lệnh REGEN để hiện giá trị mới và bước co chữ vừa ô (với bridge bản cũ hơn thì vài bước).
+- **Mỗi lần sửa bản vẽ là một bước Undo** (`MCP_<TÊN TOOL>` trong danh sách Undo của AutoCAD). Sửa khung tên (`update_title_blocks`) cũng là một bước: thuộc tính bản vẽ, thuộc tính khung tên từng tờ, lệnh REGEN để hiện giá trị mới và bước co chữ vừa ô (với bridge bản cũ hơn thì vài bước). Một tờ hay tờ bìa ghi thông tin dự án mới, và danh mục bản vẽ có đánh số tờ (3/12), thêm một bước: khung tên trước, rồi đến phần được vẽ.
 - **Lệnh trong AutoCAD**: `MCPSTATUS`, `MCPSTART`, `MCPSTOP`, `MCPPORT`, `MCPLOG`.
 
 ## Cách hoạt động

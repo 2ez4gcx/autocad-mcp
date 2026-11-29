@@ -18,7 +18,9 @@ export const PLAN_TOOLS = new Set(['verify_quantities']);
 
 // the arguments that say which view of a tool a call is (the floor of a plan, the mark of a section, the room and
 // walls of an interior elevation...): two calls that agree on them draw the same view
-const IDENTITY = ['floor', 'mark', 'sides', 'room', 'walls', 'kind', 'label', 'name', 'item', 'mode', 'focus', 'system', 'set', 'stair'];
+const IDENTITY = ['floor', 'mark', 'sides', 'room', 'walls', 'kind', 'label', 'name', 'item', 'mode', 'focus', 'system', 'set', 'stair', 'type', 'detail', 'sheet'];
+// identity values that are the default of their tool: left out, so the views drawn before keep their ids
+const DEFAULT_IDENTITY = { type: 'u' };
 // what a call says about this one run, not about the view
 const NOT_KEPT = new Set(['plan', 'update', 'dry_run', 'confirmed', 'at', 'csv_path', 'xlsx_path', 'compare_with']);
 // the building of draw_plan is kept once, as the plan of the drawing: its view keeps how it was drawn
@@ -34,7 +36,7 @@ export function viewKey(args = {}) {
   const parts = [];
   for (const k of IDENTITY) {
     const v = args?.[k];
-    if (v === undefined || v === null || v === '') continue;
+    if (v === undefined || v === null || v === '' || DEFAULT_IDENTITY[k] === v) continue;
     if (plain(v)) parts.push(`${k}=${v}`);
     else if (Array.isArray(v) && v.length && v.every(plain)) parts.push(`${k}=${v.join('+')}`);
   }

@@ -162,7 +162,7 @@ export function rebarGroups(R, lang = 'vi', { tie = { d: 6, spacing: 150 }, mode
     }
     // straight and L stairs: main bars along each flight (and the landing of an L), distribution bars across
     let m = 0;
-    for (const x of straightFlights(f.spec.stairs, f.height)) {
+    for (const x of straightFlights(f.spec.stairs, f.height).filter((q) => q.storey)) {
       const L = x.slope;
       srows.push({ mark: `CT${k + 1}.S${++m}`, shape: `${x.landing ? T.stLand : T.stMain} ${strip(main)}`, d: main.d, length: Math.round(L + 2 * ANCHOR * main.d), n: Math.floor(x.w / main.s) + 1, members: 1 });
       srows.push({ mark: `CT${k + 1}.S${++m}`, shape: `${T.stDist} ${strip(dist)}`, d: dist.d, length: Math.round(x.w - 2 * 15), n: Math.floor(L / dist.s) + 1, members: 1 });

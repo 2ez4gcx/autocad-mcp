@@ -203,6 +203,7 @@ namespace AcadMcp
         {
             var r = new Dictionary<string, object>();
             ctx.Ed.Command("_.UNDO", "_BEGIN");
+            bool failed = true;
             try
             {
                 bool props = p.Has("custom") || p.Has("title") || p.Has("subject") || p.Has("author") || p.Has("keywords") || p.Has("comments");
@@ -233,10 +234,13 @@ namespace AcadMcp
                     if (tables.Status == PromptStatus.OK && tables.Value.Count > 0) ctx.Ed.Command("_.UPDATEFIELD", tables.Value, "");
                 }
                 if (p.Has("fit")) r["fit"] = FitAttributes(ctx, new P(new Dictionary<string, object> { { "blocks", p.Raw("fit") }, { "apply", true } }));
+                failed = false;
             }
             finally
             {
                 ctx.Ed.Command("_.UNDO", "_END");
+                // a change that stopped half way is taken back whole (the group is one step)
+                if (failed) try { ctx.Ed.Command("_.UNDO", "1"); } catch (Exception) { }
             }
             r["undo_steps"] = 1;
             return r;

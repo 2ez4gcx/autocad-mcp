@@ -35,6 +35,7 @@ export function roofPlanes(R, sides = null) {
 }
 
 const zOf = (P, p) => P.a * p[0] + P.b * p[1] + P.c;
+const samePlane = (P, Q) => Math.abs(P.a - Q.a) < 1e-9 && Math.abs(P.b - Q.b) < 1e-9 && Math.abs(P.c - Q.c) < 1e-3;
 const inRect = (r, p) => p[0] >= r[0][0] - 1e-6 && p[0] <= r[2][0] + 1e-6 && p[1] >= r[0][1] - 1e-6 && p[1] <= r[2][1] + 1e-6;
 
 /** Height of the top of a roof over a plan point (the lowest of its planes), or null outside it. */
@@ -81,12 +82,15 @@ function facePoly(rect, planes, i) {
   return poly;
 }
 
-/** Where another roof stands higher than a plane P: its rectangle where every one of its planes is above P (convex). */
-function aboveRegion(other, P) {
+/**
+ * Where another roof stands over a plane P: its rectangle where every one of its planes is above P (convex). orTie:
+ * where they are at the same height too (two pieces of one roof plane: the earlier one is the roof there, once).
+ */
+function aboveRegion(other, P, orTie = false) {
   let poly = other.rect.map((p) => [...p]);
   for (const Q of other.planes) {
     if (!poly.length) break;
-    poly = clip(poly, Q.a - P.a, Q.b - P.b, Q.c - P.c - 1e-6);
+    poly = clip(poly, Q.a - P.a, Q.b - P.b, Q.c - P.c + (orTie ? 1e-3 : -1e-6));
   }
   return poly;
 }
@@ -103,8 +107,19 @@ function areaLessUnion(poly, cuts) {
       rec(i + 1, next, -sign);
     }
   };
-  if (C.length <= 12) rec(0, poly, 1);
-  return Math.max(0, total);
+  if (C.length <= 12) {
+    rec(0, poly, 1);
+    return Math.max(0, total);
+  }
+  // many roofs over one slope (rare): the part under none of them by a 20 mm grid
+  const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]), st = 20;
+  let free = 0;
+  for (let x = Math.min(...xs) + st / 2; x < Math.max(...xs); x += st) {
+    for (let y = Math.min(...ys) + st / 2; y < Math.max(...ys); y += st) {
+      if (insideConvex([x, y], poly) && !C.some((c) => insideConvex([x, y], c))) free += st * st;
+    }
+  }
+  return free;
 }
 /** Intersection of two convex polygons (the second counter-clockwise or clockwise). */
 function clipConvex(a, b) {
@@ -163,17 +178,17 @@ const lessIntervals = ([a, b], cuts) => {
 export function roofSides(roofs) {
   return roofs.map((r, i) => {
     const [[x0, y0], [x1, y1]] = r.region, out = {};
-    // the whole side (both its ends) inside another pitched roof: across it strictly, along it on the edge at most
-    const within = (a, b, across) => roofs.some((o, j) => {
+    // a side runs into another pitched roof when that roof spans the side's whole length and goes on past it (the
+    // side inside it, or two pieces of one roof that abut): no overhang there
+    const into = (side) => roofs.some((o, j) => {
       if (j === i || o.type === 'flat') return false;
       const [[X0, Y0], [X1, Y1]] = o.region;
-      const ok = (p) => (across === 'x' ? p[0] > X0 + 1 && p[0] < X1 - 1 && p[1] >= Y0 - 1 && p[1] <= Y1 + 1 : p[1] > Y0 + 1 && p[1] < Y1 - 1 && p[0] >= X0 - 1 && p[0] <= X1 + 1);
-      return ok(a) && ok(b);
+      if (side === 'x0') return y0 >= Y0 - 1 && y1 <= Y1 + 1 && X0 < x0 - 1 && X1 >= x0 - 1;
+      if (side === 'x1') return y0 >= Y0 - 1 && y1 <= Y1 + 1 && X1 > x1 + 1 && X0 <= x1 + 1;
+      if (side === 'y0') return x0 >= X0 - 1 && x1 <= X1 + 1 && Y0 < y0 - 1 && Y1 >= y0 - 1;
+      return x0 >= X0 - 1 && x1 <= X1 + 1 && Y1 > y1 + 1 && Y0 <= y1 + 1;
     });
-    if (within([x0, y0], [x0, y1], 'x')) out.x0 = 0;
-    if (within([x1, y0], [x1, y1], 'x')) out.x1 = 0;
-    if (within([x0, y0], [x1, y0], 'y')) out.y0 = 0;
-    if (within([x0, y1], [x1, y1], 'y')) out.y1 = 0;
+    for (const side of ['x0', 'x1', 'y0', 'y1']) if (into(side)) out[side] = 0;
     return out;
   });
 }
@@ -185,7 +200,7 @@ export function roofModel(roofs) {
   R.forEach((r, i) => r.planes.forEach((P, k) => {
     const poly = facePoly(r.rect, r.planes, k);
     if (!poly.length) return;
-    const cuts = R.flatMap((o, j) => (j === i ? [] : [aboveRegion(o, P)])).filter((c) => c.length);
+    const cuts = R.flatMap((o, j) => (j === i ? [] : [aboveRegion(o, P, j < i)])).filter((c) => c.length);
     const plan = areaLessUnion(poly, cuts) / 1e6;
     faces.push({ roof: i, k, side: P.side, pitch: P.pitch, poly, plan, slope: plan / Math.cos(P.pitch * DEG), P });
   }));
@@ -200,7 +215,7 @@ export function roofModel(roofs) {
     if (!iF || !iG) return;
     const span = [Math.max(iF[0], iG[0]), Math.min(iF[1], iG[1])];
     if (span[1] - span[0] < 1) return;
-    const others = R.flatMap((o, j) => (j === F.roof || j === G.roof ? [] : [aboveRegion(o, F.P)])).filter((c) => c.length);
+    const others = R.flatMap((o, j) => (j === F.roof || j === G.roof ? [] : [aboveRegion(o, F.P, j < Math.max(F.roof, G.roof))])).filter((c) => c.length);
     const cuts = others.map((c) => lineInConvex(p, d, c)).filter(Boolean);
     const parts = lessIntervals(span, cuts).filter(([x, y]) => y - x >= 1);
     const plan = parts.reduce((s, [x, y]) => s + (y - x), 0);
@@ -218,7 +233,12 @@ export function roofModel(roofs) {
         const dz = Math.hypot(A, B) > 1e-9 ? Math.abs(F.P.a * -B + F.P.b * A) / Math.hypot(A, B) : 0;
         if (F.pitch === 0 || G.pitch === 0) continue;
         meet(F, G, dz < 1e-6 ? 'ridge' : 'hip', F.roof);
-      } else if (F.pitch > 0 || G.pitch > 0) {
+      } else if ((F.pitch > 0 || G.pitch > 0) && !samePlane(F.P, G.P)) {
+        // two pieces of one roof (each plane of the one is a plane of the other): their meeting is that roof's own
+        // ridge or hip, already counted
+        const shares = (x, P) => R[x].planes.some((Q) => samePlane(Q, P));
+        if (shares(F.roof, G.P) && shares(G.roof, F.P)) continue;
+        // where two roofs meet the roof is the higher of them: a V, a valley (water runs along it)
         meet(F, G, 'valley', [F.roof, G.roof]);
       }
     }
@@ -262,7 +282,7 @@ export function pitchedRoofPlan(roofs, { scale = 100, lang = 'vi', layers = {} }
       const d = [(b[0] - a[0]) / L0, (b[1] - a[1]) / L0];
       const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       const F = M.faces.filter((f) => f.roof === i).find((f) => lineInConvex(mid, d, f.poly));
-      const cuts = F ? R.flatMap((o, j) => (j === i ? [] : [aboveRegion(o, F.P)])).filter((c) => c.length).map((c) => lineInConvex(a, d, c)).filter(Boolean) : [];
+      const cuts = F ? R.flatMap((o, j) => (j === i ? [] : [aboveRegion(o, F.P, j < i)])).filter((c) => c.length).map((c) => lineInConvex(a, d, c)).filter(Boolean) : [];
       for (const [x, y] of lessIntervals([0, L0], cuts)) if (y - x > 1) eave([a[0] + d[0] * x, a[1] + d[1] * x], [a[0] + d[0] * y, a[1] + d[1] * y]);
     }
   });
@@ -272,7 +292,7 @@ export function pitchedRoofPlan(roofs, { scale = 100, lang = 'vi', layers = {} }
     if (f.pitch <= 0 || f.plan < 0.5) continue;
     const c = f.poly.reduce((s, q) => [s[0] + q[0] / f.poly.length, s[1] + q[1] / f.poly.length], [0, 0]);
     // under another roof: no arrow
-    if (R.some((o, j) => j !== f.roof && aboveRegion(o, f.P).length && lineInConvex(c, [1, 0], aboveRegion(o, f.P)) && insideConvex(c, aboveRegion(o, f.P)))) continue;
+    if (R.some((o, j) => j !== f.roof && aboveRegion(o, f.P, j < f.roof).length && insideConvex(c, aboveRegion(o, f.P, j < f.roof)))) continue;
     const g = Math.hypot(f.P.a, f.P.b), down = [-f.P.a / g, -f.P.b / g], len = 12 * scale;
     const tail = [c[0] - (down[0] * len) / 2, c[1] - (down[1] * len) / 2], head = [c[0] + (down[0] * len) / 2, c[1] + (down[1] * len) / 2];
     out.push({ type: 'line', from: P(tail), to: P(head), layer: L.text });

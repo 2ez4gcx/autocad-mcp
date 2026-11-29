@@ -471,7 +471,7 @@ function geometry(R, { groundSlab = null } = {}) {
     });
     // straight and L stairs: each flight a plate of the same plan and volume at its mid-height, an L landing as it is
     const byStair = new Map();
-    for (const fl of straightFlights(f.spec.stairs, f.height)) byStair.set(fl.of, [...(byStair.get(fl.of) ?? []), fl]);
+    for (const fl of straightFlights(f.spec.stairs, f.height).filter((q) => q.storey)) byStair.set(fl.of, [...(byStair.get(fl.of) ?? []), fl]);
     let j2 = list.length;
     for (const [of, parts] of byStair) {
       const st = (f.spec.stairs || [])[of] ?? {};

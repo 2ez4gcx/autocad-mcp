@@ -29,24 +29,39 @@ export function pipeRoutes(design, { ventTop, roofLevel, fixture }) {
   const line = (sys, dn, pts, what) => {
     if (pts.length >= 2) out.push({ sys, dn, pts, what });
   };
+  // the run of a floor (of those systems) that passes a plan point: at a vertex or along a segment, within 5 mm
+  const runAt = (F, systems, p) => F.runs.find((r) => systems.includes(r.sys) && r.pts.some((q, i) => {
+    if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 5) return true;
+    const b = r.pts[i + 1];
+    if (!b) return false;
+    const d = [b[0] - q[0], b[1] - q[1]], L2 = d[0] * d[0] + d[1] * d[1];
+    if (L2 < 1) return false;
+    const t = Math.max(0, Math.min(1, ((p[0] - q[0]) * d[0] + (p[1] - q[1]) * d[1]) / L2));
+    return Math.hypot(q[0] + d[0] * t - p[0], q[1] + d[1] * t - p[1]) < 5;
+  }));
   for (const F of floors) {
     for (const r of F.runs) line(r.sys, r.dn, r.pts.map((p) => [p[0], p[1], zRun(F, r)]), r.to ?? r.from ?? 'run');
     const z0 = F.level;
     // the drops to the taps, the trap arms, the floor drains
     for (const x of F.fixtures) {
-      const cold = F.runs.find((r) => r.sys === 'cold' && r.pts.some((p) => Math.hypot(p[0] - x.supply[0], p[1] - x.supply[1]) < 5));
-      if (cold) line('cold', cold.dn, [[x.supply[0], x.supply[1], z0 + SUPPLY_Z], [x.supply[0], x.supply[1], z0 + TAP_Z]], 'tap');
+      // the drop to the tap from the run that feeds it (at its end, or on the way past it), at that run's height
+      const cold = runAt(F, ['cold'], x.supply);
+      line('cold', cold?.dn ?? design.options.pipes.fixture, [[x.supply[0], x.supply[1], cold ? zRun(F, cold) : z0 + SUPPLY_Z], [x.supply[0], x.supply[1], z0 + TAP_Z]], 'tap');
       if (x.hotAt) {
-        const hot = F.runs.find((r) => r.sys === 'hot' && r.pts.some((p) => Math.hypot(p[0] - x.hotAt[0], p[1] - x.hotAt[1]) < 5));
-        line('hot', hot?.dn ?? design.options.pipes.hot, [[x.hotAt[0], x.hotAt[1], z0 + SUPPLY_Z], [x.hotAt[0], x.hotAt[1], z0 + TAP_Z]], 'tap');
+        const hot = runAt(F, ['hot'], x.hotAt);
+        line('hot', hot?.dn ?? design.options.pipes.hot, [[x.hotAt[0], x.hotAt[1], hot ? zRun(F, hot) : z0 + SUPPLY_Z], [x.hotAt[0], x.hotAt[1], z0 + TAP_Z]], 'tap');
       }
       if (!x.drain) {
-        const fx = fixture(x);
-        line(fx.sys, fx.dn, [[x.outlet[0], x.outlet[1], z0], [x.outlet[0], x.outlet[1], z0 + DRAIN_Z]], 'trap');
+        // the trap arm down to the run it joins: under the slab, or into the ground floor's buried pipes
+        const fx = fixture(x), r = runAt(F, [fx.sys], x.outlet);
+        line(fx.sys, fx.dn, [[x.outlet[0], x.outlet[1], z0], [x.outlet[0], x.outlet[1], r ? zRun(F, r) : z0 + DRAIN_Z]], 'trap');
       }
     }
     for (const d of F.drains || []) {
-      if (d.kind === 'floor') line('waste', design.options.pipes.waste, [[d.at[0], d.at[1], z0], [d.at[0], d.at[1], z0 + DRAIN_Z]], 'drain');
+      if (d.kind === 'floor') {
+        const r = runAt(F, ['waste'], d.at);
+        line('waste', design.options.pipes.waste, [[d.at[0], d.at[1], z0], [d.at[0], d.at[1], r ? zRun(F, r) : z0 + DRAIN_Z]], 'drain');
+      }
       else if (d.kind === 'balcony') line('rain', design.options.pipes.rain, [[d.at[0], d.at[1], z0], [d.at[0], d.at[1], z0 + BALCONY_Z]], 'drain');
     }
   }

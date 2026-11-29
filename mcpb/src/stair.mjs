@@ -550,11 +550,14 @@ export function flightStairDetail({ spec, stair = 0, scale = 50, detailScale = 2
   }
   if (!found) return null;
   const { f, parts } = found;
+  // the waist the plan gives the stair (stairs[].waist), else the one asked for here
+  waist = Number((f.spec.stairs || [])[parts[0].of]?.waist ?? waist);
   const flights = parts.filter((x) => !x.landing), land = parts.find((x) => x.landing);
   const g0 = flights[0];
   const out = [];
   const DS = dimStyleName(sc);
-  const dim = (pa, pb, atp, direction, text) => out.push({ type: 'dimension', kind: 'linear', from: P(pa), to: P(pb), at: P(atp), direction, ...(text ? { text } : {}), style: DS, layer: ROLE.dims });
+  // aligned with the flight: a flight at any angle is dimensioned along and across itself
+  const dim = (pa, pb, atp, direction, text) => out.push({ type: 'dimension', kind: 'aligned', from: P(pa), to: P(pb), at: P(atp), ...(text ? { text } : {}), style: DS, layer: ROLE.dims });
   const dirOf = (fl) => (Math.abs(fl.u[0]) > 0.5 ? 'horizontal' : 'vertical');
   let num = 0;
   for (const fl of parts) {

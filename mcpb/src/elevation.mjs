@@ -477,21 +477,39 @@ function roofElement(R, V) {
     if (R.type === 'hip') {
       // A hip roof from any side: the eave across the whole front, the hips rising to the ridge (a point when the roof
       // is seen along its ridge or is square), the slope in front with its ribs.
-      let m = Math.min(u1 - u0, w1 - w0) / 2;
-      topY = R.base + m * tan;
-      if (R.pitch_end !== undefined) {
-        // two pitches: the ridge stands at the height of the long sides; seen along the ridge the ends rise steeper
-        // (or flatter): the ridge ends lie (its height) / tan(pitch_end) in from the end eaves
-        const sideHalf = (R.ridge === 'x' ? R.region[1][1] - R.region[0][1] : R.region[1][0] - R.region[0][0]) / 2;
-        topY = R.base + sideHalf * tan;
-        const ridgeAlongU = Math.abs(dot(ridgeDir, V.r)) > 0.5;
-        m = ridgeAlongU ? Math.min((u1 - u0) / 2, (sideHalf * tan) / Math.tan(R.pitch_end * DEG)) : (u1 - u0) / 2;
+      // the outline: the highest point of the roof over each place across the view. One pitch: eaves, hips, ridge by
+      // formula; two pitches (pitch_end): from the planes of the roof (roofs.mjs), as the plan, sections and bills
+      let prof;
+      if (R.pitch_end === undefined) {
+        const m = Math.min(u1 - u0, w1 - w0) / 2;
+        prof = [[u0 - ov, eaveY], [u0 + m, R.base + m * tan], ...(u1 - m > u0 + m + 1 ? [[u1 - m, R.base + m * tan]] : []), [u1 + ov, eaveY]];
+      } else {
+        const N = 240, NW = 80, pts = [];
+        for (let i = 0; i <= N; i++) {
+          const u = u0 - ov + ((u1 - u0 + 2 * ov) * i) / N;
+          let z = eaveY;
+          for (let k = 0; k <= NW; k++) {
+            const w = w0 - ov + ((w1 - w0 + 2 * ov) * k) / NW;
+            const zt = roofTopAt(R, [u * V.r[0] + w * V.v[0], u * V.r[1] + w * V.v[1]]);
+            if (zt !== null && zt > z) z = zt;
+          }
+          pts.push([u, z]);
+        }
+        const sl = (a, b) => (b[1] - a[1]) / (b[0] - a[0]);
+        prof = pts.filter((q, i) => i === 0 || i === pts.length - 1 || Math.abs(sl(pts[i - 1], q) - sl(q, pts[i + 1])) > 1e-4);
       }
-      sil = ccw([[u0 - ov, eaveY], [u1 + ov, eaveY], [u1 - m, topY], [u0 + m, topY]]);
-      segs.push({ a: [u0 - ov, eaveY], b: [u1 + ov, eaveY], layer: L.outline }, { a: [u0 - ov, eaveY], b: [u0 + m, topY], layer: L.outline }, { a: [u1 - m, topY], b: [u1 + ov, eaveY], layer: L.outline });
-      if (u1 - m > u0 + m + 1) segs.push({ a: [u0 + m, topY], b: [u1 - m, topY], layer: L.outline });
-      // the fascia, and the ribs of the front slope up to the hips
-      const yAt = (u) => Math.min(topY, eaveY + (Math.min(u - (u0 - ov), u1 + ov - u)) * tan);
+      topY = Math.max(...prof.map((q) => q[1]));
+      sil = ccw(prof);
+      segs.push({ a: [u0 - ov, eaveY], b: [u1 + ov, eaveY], layer: L.outline });
+      for (let i = 0; i + 1 < prof.length; i++) segs.push({ a: prof[i], b: prof[i + 1], layer: L.outline });
+      // the fascia, and the ribs of the front slope up to the outline
+      const yAt = (u) => {
+        for (let i = 0; i + 1 < prof.length; i++) {
+          const [a, b] = [prof[i], prof[i + 1]];
+          if (u >= a[0] && u <= b[0]) return a[1] + ((b[1] - a[1]) * (u - a[0])) / Math.max(1e-9, b[0] - a[0]);
+        }
+        return eaveY;
+      };
       const dx = tan > 1e-6 ? tv / tan : 0;
       segs.push({ a: [u0 - ov + dx, eaveY + tv], b: [u1 + ov - dx, eaveY + tv], layer: L.line });
       for (let u = u0 - ov + 300; u < u1 + ov - 150; u += 300) if (yAt(u) > eaveY + tv + 1) segs.push({ a: [u, eaveY + tv], b: [u, yAt(u)], layer: L.line });
@@ -854,7 +872,8 @@ function cutThrough(region, V, wc, cu0, cu1) {
 function flightSection(fl, z, V, wc, d, cutEls, fills, scale) {
   if (Math.abs(dot(fl.u, d)) < 0.99) return false;
   const ws = [fl.at(0, 0), fl.at(0, fl.w)].map(V.w), w0 = Math.min(...ws), w1 = Math.max(...ws);
-  const U = (x) => V.u(fl.at(x, fl.w / 2)), t = 120, z0 = z + fl.z;
+  // the waist of the stair (stairs[].waist, else 120)
+  const U = (x) => V.u(fl.at(x, fl.w / 2)), t = fl.waist ?? 120, z0 = z + fl.z;
   let poly;
   if (fl.landing) {
     poly = rectPoly(Math.min(U(0), U(fl.run)), z0 - t, Math.max(U(0), U(fl.run)), z0);
@@ -865,9 +884,10 @@ function flightSection(fl, z, V, wc, d, cutEls, fills, scale) {
       pts.push([U(k * fl.going), z0 + (k + 1) * fl.riser]);
       if (k < n - 1) pts.push([U((k + 1) * fl.going), z0 + (k + 1) * fl.riser]);
     }
-    pts.push([U((n - 1) * fl.going), z0 + n * fl.riser - tv]);
-    if (fl.riser >= tv) pts.push([U(0), z0 + fl.riser - tv]);
-    else pts.push([U((tv - fl.riser) / tan), z0]);
+    // the soffit: parallel to the line of the inner corners of the steps, the waist (measured square to the slope)
+    // under it, from the last riser down to where it meets the floor
+    pts.push([U((n - 1) * fl.going), z0 + (n - 1) * fl.riser - tv]);
+    pts.push([U(tv / tan), z0]);
     poly = ccw(pts);
   }
   if (wc >= w0 - 1 && wc <= w1 + 1) {
@@ -900,10 +920,9 @@ function stairSection(g, z, V, wc, d, cutEls, fills, scale) {
       if (k < nRisers - 1) pts.push([U(a + dirA * g.going), zStart + (k + 1) * g.riser]);
     }
     const aEnd = aStart + dirA * (nRisers - 1) * g.going;
-    // the waist: parallel to the nosing line, tv below it, down to the floor
-    pts.push([U(aEnd), zStart + nRisers * g.riser - tv]);
-    if (g.riser >= tv) pts.push([U(aStart), zStart + g.riser - tv]);
-    else pts.push([U(aStart + (dirA * (tv - g.riser)) / tan), zStart]);
+    // the waist: parallel to the line of the inner corners of the steps, tv under it, down to the floor
+    pts.push([U(aEnd), zStart + (nRisers - 1) * g.riser - tv]);
+    pts.push([U(aStart + (dirA * tv) / tan), zStart]);
     return pts;
   };
   const wBand = (band) => {

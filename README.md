@@ -204,7 +204,7 @@ Highlights:
   - The viewport is at a standard scale fitted automatically, placed above or beside the title block, wherever the view fits (a warning if a given scale would crop it). `export_pdf` plots layouts into one multi-page PDF (layouts on different paper sizes give one PDF per size, e.g. `set_A3.pdf`, `set_A1.pdf`) or a model-space window at a scale.
 - **Files** (`save_drawing`, `screenshot save_path`): DWG 2018/2013/2010/2007/2004/2000 and DXF; `copy=true` (the default for older versions and DXF) writes an export copy and leaves the open drawing as it is, otherwise Save As; PNG images of the drawing up to 4096 px.
 - **`run_lisp`**: when no tool fits, Claude runs AutoLISP (results come back as JSON) as one Undo group. The code never touches the disk, so AutoCAD's SECURELOAD does not ask about it.
-- **Every drawing edit is one Undo step** (`MCP_<TOOL>` in AutoCAD's Undo list). Changing the title blocks (`update_title_blocks`) is one step too: the drawing properties, the attributes of each sheet, the regen that shows them and the fit to the cells (with an earlier bridge, a few steps).
+- **Every drawing edit is one Undo step** (`MCP_<TOOL>` in AutoCAD's Undo list). Changing the title blocks (`update_title_blocks`) is one step too: the drawing properties, the attributes of each sheet, the regen that shows them and the fit to the cells (with an earlier bridge, a few steps). A sheet or cover that gives new project data, and a drawing list that numbers the sheets (3/12), take one step more: the title blocks first, then what they draw.
 - **AutoCAD commands**: `MCPSTATUS`, `MCPSTART`, `MCPSTOP`, `MCPPORT`, `MCPLOG`.
 
 ## How it works
