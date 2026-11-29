@@ -7,7 +7,7 @@
 // columns and pad footings sized for them, slabs, stairs and balconies by the strip method. It is preliminary:
 // a licensed structural engineer checks it, calculates it again and signs it. Pure computation and draw_entities specs.
 import { buildModel, floorsOf } from './elevation.mjs';
-import { gridList, num, PlanError, uStairGeom } from './plan.mjs';
+import { gridList, num, PlanError, straightFlights, uStairGeom } from './plan.mjs';
 import { floorTag, TEXT_STYLE, ROOM } from './standards.mjs';
 import { framingPlan, SL } from './structure.mjs';
 
@@ -784,10 +784,11 @@ export function structuralCalc({ spec, rooms = {}, concrete = 'B20', steel = 'CB
   const ground = spec.heights?.ground ?? -450;
   const depth = num(spec.heights?.foundation?.depth ?? 1500, 'heights.foundation.depth', { positive: true });
   const fH = num(footing.H ?? 400, 'footing.H', { positive: true });
-  const stairBoxes = (f) => (f.spec.stairs_below || []).filter((st) => st.region).map((st) => {
+  // the stairs of the floor below open the slab: U stairs by their region, straight, L and spiral ones by their wells
+  const stairBoxes = (f) => [...(f.spec.stairs_below || []).filter((st) => st.region).map((st) => {
     const xs = st.region.map((q) => q[0]), ys = st.region.map((q) => q[1]);
     return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  });
+  }), ...(f.spec.wells_below || [])];
   const FOUND = en ? 'FOUNDATION' : 'MÓNG', ROOF = en ? 'ROOF' : 'MÁI';
   const plain = { size: column.size, at_grids: column.at_grids };
   // the levels from the bottom: ground beams (the ground floor walls on them), slabs of floors 2..n, the roof
@@ -1099,6 +1100,23 @@ export function structuralCalc({ spec, rooms = {}, concrete = 'B20', steel = 'CB
       const need = stripNeed(M, waist, 20, mat), main = stripBars(need.T, mat, 10), dist = stripBars(0.2 * need.T, mat);
       if (!need.ok || !main.ok) warnings.push(`stair of ${f.name}: a waist of ${waist} over ${r2(L)} m is too thin: make it thicker or add a landing beam`);
       stairs.push({ floor: f.name, index: k, L: r2(L), q: r2(q), M, waist, main, dist, ok: need.ok && main.ok });
+    }
+    // straight and L stairs: each flight a simply supported strip over its run (an L flight with half the landing)
+    const flights = straightFlights(f.spec.stairs, f.height);
+    const byStair = new Map();
+    for (const fl of flights) byStair.set(fl.of, [...(byStair.get(fl.of) ?? []), fl]);
+    for (const [of, parts] of byStair) {
+      const st = (f.spec.stairs || [])[of] ?? {};
+      const waist = num(st.waist ?? 120, 'stair.waist', { positive: true });
+      const landing = parts.find((x) => x.landing);
+      const L = Math.max(...parts.filter((x) => !x.landing).map((x) => x.run + (landing ? landing.run / 2 : 0))) / 1000;
+      const q = layerLoads('stair', waist, lang).g + LIVE[0].p * gammaLive(LIVE[0].p), M = (q * L * L) / 8;
+      const need = stripNeed(M, waist, 20, mat), main = stripBars(need.T, mat, 10), dist = stripBars(0.2 * need.T, mat);
+      if (!need.ok || !main.ok) warnings.push(`stair of ${f.name}: a waist of ${waist} over ${r2(L)} m is too thin: make it thicker or add a landing beam`);
+      // one design for the floor's stairs: the worst one
+      const prevD = stairs.find((x) => x.index === k);
+      if (!prevD) stairs.push({ floor: f.name, index: k, L: r2(L), q: r2(q), M, waist, main, dist, ok: need.ok && main.ok });
+      else if (M > prevD.M) Object.assign(prevD, { L: r2(L), q: r2(q), M, waist, main, dist, ok: need.ok && main.ok });
     }
   });
   assumed.push({ item: 'slabs', value: 'two-way panels by Marcus (load shared by equal deflection, span moments reduced for twisting), one-way panels qL²/8, /11, /16 in the span and qL²/8, /12 over the supports; one set of bars per slab for its worst panel' });

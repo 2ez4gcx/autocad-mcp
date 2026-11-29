@@ -377,6 +377,48 @@ export function expandStairs(stairs) {
 }
 
 /**
+ * The flights of the straight and L stairs of a floor (an L stair as its two flights and its quarter landing), as the
+ * structure measures and draws them: {of (the stair of the description), part, start, u (direction), n (its left), w,
+ * k (treads), going, run, risers, rise (of this piece), z (its foot above the floor), landing, at(x, y) (a point x
+ * along and y across from the left edge of the foot), poly, box, slope (the length of the waist on the slope)}.
+ * height: the storey height. Spiral and U stairs are not in it.
+ */
+export function straightFlights(stairs, height) {
+  const out = [];
+  expandStairs(stairs).forEach((st, i) => {
+    if (!st || st.type === 'u' || st.type === 'spiral' || !Array.isArray(st.start)) return;
+    const a = (Number(st.direction ?? 90) * Math.PI) / 180, u = [Math.cos(a), Math.sin(a)], n = left(u);
+    const w = Number(st.width ?? 1200), k = Math.round(Number(st.treads ?? 10)), going = Number(st.going ?? 270);
+    if (!(w > 0 && k > 0 && going > 0)) return;
+    const full = Number(st.height ?? height), risers = Math.round(Number(st.risers ?? k + 1)), rise = full * (st.rise_share ?? 1);
+    const c0 = add([Number(st.start[0]), Number(st.start[1])], mul(n, -w / 2));
+    const at = (x, y) => add(add(c0, mul(u, x)), mul(n, y));
+    const run = k * going, poly = [at(0, 0), at(run, 0), at(run, w), at(0, w)];
+    const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
+    out.push({
+      of: st.of ?? i, part: out.filter((x) => (x.of ?? -1) === (st.of ?? i)).length, start: st.start, u, n, w, k, going, run, risers, rise,
+      riser: risers > 0 ? rise / risers : 0, z: full * (st.rise_from ?? 0), landing: !!st.landing, at, poly,
+      box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], slope: st.landing ? run : Math.hypot(run, rise),
+    });
+  });
+  return out;
+}
+
+/** The wells the straight, L and spiral stairs of a floor open in the slab above them: [[x0, y0, x1, y1]]. */
+export function stairWells(stairs, height) {
+  const wells = straightFlights(stairs, height).map((f) => f.box);
+  (stairs || []).forEach((st, i) => {
+    if (st?.type !== 'spiral') return;
+    try {
+      wells.push(spiralGeom(st, `stairs[${i}]`).box);
+    } catch {
+      // a spiral the plan reports as wrong
+    }
+  });
+  return wells;
+}
+
+/**
  * A spiral stair {type: "spiral", center, radius (outer, default 900), inner (the post, default 100), treads (14),
  * sweep (degrees turned from the foot to the head, default 300), start_angle (of the first riser, default 0),
  * clockwise}: its sizes checked, angles in radians.
@@ -847,7 +889,10 @@ export function buildPlan(spec) {
   // ---- dimensions: chains outside the building (openings/walls, grids, overall) on the chosen sides
   const gap = 8 * scale;
   const first = 12 * scale;
-  const dimSides = spec.dimensions === false ? [] : Array.isArray(spec.dimensions) ? spec.dimensions : ['bottom', 'left'];
+  // by default the bottom and the left, and the top and the right where their outer walls have openings (each opening
+  // of a facade is set out by a chain); a list draws those sides, false none
+  const autoSides = !Array.isArray(spec.dimensions) && spec.dimensions !== false;
+  const dimSides = spec.dimensions === false ? [] : Array.isArray(spec.dimensions) ? spec.dimensions : ['bottom', 'left', 'top', 'right'];
   let chainsOut = { bottom: 0, top: 0, left: 0, right: 0 };
   // balconies stand out of the building: the chains of that side start beyond them
   const out = { bottom: 0, top: 0, left: 0, right: 0 };
@@ -888,6 +933,7 @@ export function buildPlan(spec) {
       const hi = horiz ? box.x1 : box.y1;
       // Outer corners + opening jambs (skipped when the side has no opening: it would repeat the overall dimension).
       const withinA = [...ptsA].filter((c) => c > lo + 1 && c < hi - 1).sort((a, b) => a - b);
+      if (autoSides && (side === 'top' || side === 'right') && !withinA.length) continue;
       if (withinA.length) chains.push([lo, ...withinA, hi]);
       const gl = (horiz ? grids.x : grids.y).map((g) => g.at).sort((a, b) => a - b);
       if (gl.length >= 2) chains.push(gl);

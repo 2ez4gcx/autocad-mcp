@@ -355,7 +355,33 @@ export const FIELD = {
   formula: (expr, lang = 'vi', dec = 2) => `%<\\AcExpr (${expr}) \\f "${numFormat(dec, lang)}">%`,
   /** A custom drawing property (DWGPROPS, Custom tab): the project data of the title blocks and the cover. */
   prop: (name) => `%<\\AcVar CustomDP.${name}>%`,
+  /** The name of a layout (the sheet a callout points to): it follows the layout when it is renamed. */
+  layoutRef: (name) => `%<\\AcObjProp Object({layout:${name}}).Name \\f "%tc1">%`,
+  /** An attribute of the title block on a layout (its drawing name, its scale): the drawing list follows the sheets. */
+  sheetAttr: (layout, tag) => `%<\\AcObjProp Object({attr:${layout}:${tag}}).TextString>%`,
 };
+
+/**
+ * A detail callout (ký hiệu chỉ dẫn chi tiết) as Vietnamese and ISO sets draw it: a circle split by a line, the
+ * detail number above, the sheet it is drawn on below (sheetText: a field of that layout, or a plain text), and a
+ * leader from the circle to the place it details (to). Sizes in paper mm times the scale.
+ */
+export function detailCallout({ at, detail, sheetText, to = null, scale = 50, layer = ROLE.symbol }) {
+  const r = 5 * scale, h = 2.5 * scale, r2 = (v) => Math.round(v * 100) / 100;
+  const P = (p) => [r2(p[0]), r2(p[1])];
+  const out = [
+    { type: 'circle', center: P(at), radius: r2(r), layer },
+    { type: 'line', from: P([at[0] - r, at[1]]), to: P([at[0] + r, at[1]]), layer },
+    { type: 'text', text: String(detail), at: P([at[0], at[1] + r * 0.45]), height: r2(h), align: 'middle_center', layer, style: TEXT_STYLE },
+    { type: 'text', text: String(sheetText), at: P([at[0], at[1] - r * 0.45]), height: r2(h * 0.8), align: 'middle_center', layer, style: TEXT_STYLE },
+  ];
+  if (to) {
+    const d = [to[0] - at[0], to[1] - at[1]], L = Math.hypot(d[0], d[1]);
+    if (L > r * 1.2) out.push({ type: 'line', from: P([at[0] + (d[0] / L) * r, at[1] + (d[1] / L) * r]), to: P(to), layer });
+    out.push({ type: 'circle', center: P(to), radius: r2(0.6 * scale), layer });
+  }
+  return out;
+}
 
 /** The cell widths of the values of every title block these tools make, by block name: {NAME: {TAG: width}}. */
 export function titleBlockFits() {

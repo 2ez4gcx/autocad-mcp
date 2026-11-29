@@ -12,7 +12,7 @@
 // grid of the coordinates of every face: no tolerance, no sampling); a member at an angle is sampled on that grid
 // and flagged. Lengths in mm; areas in m², volumes in m³ in the results.
 import { buildModel } from './elevation.mjs';
-import { segRect, uStairFinish, uStairGeom } from './plan.mjs';
+import { segRect, straightFlights, uStairFinish, uStairGeom } from './plan.mjs';
 import { ruleSet } from './rules.mjs';
 
 const TOL = 1e-4;
@@ -469,6 +469,28 @@ function geometry(R, { groundSlab = null } = {}) {
         push({ id: `${id}-${tag}`, kind: 'stair', group: 'stair', floor: f.name, level: f.level, mark: id, stair: id, parts: [{ poly }], z0: rnd(z0), z1: rnd(z1) });
       }
     });
+    // straight and L stairs: each flight a plate of the same plan and volume at its mid-height, an L landing as it is
+    const byStair = new Map();
+    for (const fl of straightFlights(f.spec.stairs, f.height)) byStair.set(fl.of, [...(byStair.get(fl.of) ?? []), fl]);
+    let j2 = list.length;
+    for (const [of, parts] of byStair) {
+      const st = (f.spec.stairs || [])[of] ?? {};
+      const w0 = Number(st.waist ?? waist);
+      const id = `CT${k + 1}${list.length + byStair.size > 1 ? `.${++j2}` : ''}`;
+      const xs = parts.flatMap((x) => x.poly.map((q) => q[0])), ys = parts.flatMap((x) => x.poly.map((q) => q[1]));
+      const profile = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)], [Math.min(...xs), Math.max(...ys)]].map(([x, y]) => [rnd(x), rnd(y)]);
+      stairs.push({ id, floor: f.name, level: f.level, straight: parts, waist: w0, profile, z0: f.level, z1: f.level + f.height });
+      parts.forEach((x, i) => {
+        const poly = x.poly.map(([px, py]) => [rnd(px), rnd(py)]);
+        if (x.landing) {
+          const zl = f.level + x.z;
+          push({ id: `${id}-L${i + 1}`, kind: 'stair', group: 'stair', floor: f.name, level: f.level, mark: id, stair: id, parts: [{ poly }], z0: rnd(zl - w0), z1: rnd(zl) });
+          return;
+        }
+        const t = (w0 * x.slope) / Math.max(1, x.run), zc = f.level + x.z + x.rise / 2;
+        push({ id: `${id}-${i + 1}`, kind: 'stair', group: 'stair', floor: f.name, level: f.level, mark: id, stair: id, parts: [{ poly }], z0: rnd(zc - t / 2), z1: rnd(zc + t / 2) });
+      });
+    }
   });
   // the slab on grade of the ground floor: the plate the full-height walls of the ground floor enclose (they stand
   // on the ground beams and hold the fill), one solid for every enclosed region, its top at the floor level
@@ -750,6 +772,28 @@ export function solidModel(R, { rules = null, lang = 'vi', earth = null, groundS
   });
   // the stairs by formula: waist slabs on the slope and the landing; soffits and the edges along the well
   for (const s of stairs) {
+    if (s.straight) {
+      // straight and L stairs: each flight its slope x width x waist, an L landing width x width x waist
+      const { straight: parts, waist } = s;
+      const plates = raw.filter((it) => it.stair === s.id), cuts = plates.flatMap(cutsOf), off = offOf(cuts);
+      const terms = parts.map((x) => `${mS(x.slope)}*${mS(x.w)}*${mS(waist)}`);
+      const formula = terms.join('+');
+      const value = sum(parts.map((x) => mV(x.slope) * mV(x.w) * mV(waist)));
+      const expr = formula + off.map(([, v]) => `-${dec(v, 6)}`).join(''), one = value - sum(off.map(([, v]) => rd(v, 6)));
+      const soffit = sum(parts.map((x) => mV(x.slope) * mV(x.w))), side = sum(parts.filter((x) => !x.landing).map((x) => 2 * mV(x.slope) * mV(waist)));
+      const steps = parts.filter((x) => !x.landing && x.k > 0).map((x, i) => ({
+        flight: i + 1, n: x.k, going: x.going, riser: x.riser, risers: x.risers, w: x.w, tread: mV(x.going) * mV(x.w),
+        expr: `${mS(x.going)}*${mS(Math.round(x.riser * 100) / 100)}/2*${mS(x.w)}`, one: ((mV(x.going) * (Math.round(x.riser * 100) / 100 / 1000)) / 2) * mV(x.w),
+      }));
+      const below = sum(plates.map((q) => got.get(q).below)) / 1e9;
+      solids.push({
+        id: s.id, kind: 'stair', group: 'stair', floor: s.floor, level: s.level, mark: s.id, profile: s.profile, holes: [], pieces: plates.map((p) => ({ profile: p.parts[0].poly, holes: [], z0: p.z0, z1: p.z1 })),
+        z0: s.z0, z1: s.z1, area: soffit, height: waist / 1000, formula, value, gross: sum(plates.map((p) => got.get(p).gross)) / 1e9, cuts, net: sum(plates.map((p) => got.get(p).net)) / 1e9, expr, one, exact: false, faces: null,
+        steps, treads: sum(parts.filter((x) => !x.landing).map((x) => mV(x.run) * mV(x.w))), below, buried: below > 5e-10 ? { volume: below, whole: false, expr: dec(below, 6), one: rd(below, 6) } : null,
+        formwork: { side, soffit, total: side + soffit, expr: `${parts.map((x) => `${mS(x.slope)}*${mS(x.w)}`).join('+')}+${parts.filter((x) => !x.landing).map((x) => `2*${mS(x.slope)}*${mS(waist)}`).join('+')}`, one: soffit + side, gross: soffit + side }, dims: null,
+      });
+      continue;
+    }
     const { g, waist, fl1, fl2 } = s, B = g.b1 - g.b0;
     const plates = raw.filter((it) => it.stair === s.id), cuts = plates.flatMap(cutsOf), off = offOf(cuts);
     const formula = `(${mS(fl1)}+${mS(fl2)})*${mS(g.w)}*${mS(waist)}+${mS(B)}*${mS(g.landing)}*${mS(waist)}`;

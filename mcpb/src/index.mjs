@@ -19,14 +19,15 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod';
-import { buildBuilding, buildElevation, buildingAssumed, buildSection, floorsOf, HEIGHT_DEFAULTS } from './elevation.mjs';
+import { buildBuilding, buildElevation, buildingAssumed, buildModel, buildSection, floorsOf, HEIGHT_DEFAULTS } from './elevation.mjs';
 import { buildPlan, planAssumptions, PlanError } from './plan.mjs';
-import { capsWidth, coverSheet, dimStyleName, drawingList, FIELD, fitScale, PROJECT_PROPS, projectValues, titleBlockFits, layerSpecs, layerStyles, LAYERS, PAPERS, ROLE, styleParams, TEXT_STYLE, setDrawingLanguage, titleBlock, viewStyles, viewTitle, ROOM } from './standards.mjs';
+import { capsWidth, coverSheet, detailCallout, dimStyleName, drawingList, FIELD, fitScale, PROJECT_PROPS, projectValues, titleBlockFits, layerSpecs, layerStyles, LAYERS, PAPERS, ROLE, styleParams, TEXT_STYLE, setDrawingLanguage, titleBlock, viewStyles, viewTitle, ROOM } from './standards.mjs';
 import { beamDetail, beamSchedule, footingDetail, framingPlan, rcSection, rebarSchedule, structureNotes } from './structure.mjs';
 import { symbolDef } from './symbols.mjs';
 import { doorSchedule } from './doors.mjs';
 import { roofPlan } from './roof.mjs';
-import { stairDetail } from './stair.mjs';
+import { pitchedRoofPlan } from './roofs.mjs';
+import { flightStairDetail, stairDetail } from './stair.mjs';
 import { beamPrefix, calcCsv, calcSheet, CONCRETE, STEEL, structuralCalc } from './calc.mjs';
 import { boqCsv, boqSheets } from './boq.mjs';
 import { ruleSet } from './rules.mjs';
@@ -1037,7 +1038,7 @@ server.registerTool('update_title_blocks', {
     '(%<\\AcVar CustomDP.NAME>%). project {project, location, item, client, client_address, company, company_address, ' +
     'contractor, contract, phase, chief, lead, drawn_by, checked_by}: the project data changed once in the drawing properties ' +
     '(DWGPROPS) and on every sheet and cover that show it by fields (a title block that had it as plain text gets the field). ' +
-    'Takes a few Undo steps: the properties, the attributes of each sheet, a regen and the fit of the values to their cells.',
+    'One Undo step (the properties, the attributes of each sheet, a regen and the fit of the values to their cells).',
   inputSchema: {
     layouts: opt(jsonish(z.array(Str))), values: opt(Obj), project: opt(Obj),
     revision: opt(z.object({ no: opt(z.union([z.number(), Str])), text: Str, date: opt(Str) })),
@@ -1052,8 +1053,7 @@ server.registerTool('update_title_blocks', {
     const bad = Object.keys(project).filter((k) => !(k in PROJECT_PROPS));
     if (bad.length) throw new Error(`update_title_blocks: project has no ${bad.join(', ')} (it takes ${Object.keys(PROJECT_PROPS).join(', ')})`);
     if (!info.properties) throw new Error('update_title_blocks: project needs the AutoCAD bridge of this version (install_autocad_bridge, then restart AutoCAD); values {TAG: value} works meanwhile');
-    const custom = Object.fromEntries(Object.entries(project).map(([k, v]) => [PROJECT_PROPS[k], v === null ? null : String(v)]));
-    props = await call('drawing_props', { custom });
+    props = { custom: Object.fromEntries(Object.entries(project).map(([k, v]) => [PROJECT_PROPS[k], v === null ? null : String(v)])) };
     // the title blocks show them by fields from now on (plain texts of before included); a value removed, plain empty
     values = { ...(values0 || {}) };
     for (const [k, v] of Object.entries(project)) values[PROJECT_PROPS[k]] = v === null || !String(v).trim() ? '' : FIELD.prop(PROJECT_PROPS[k]);
@@ -1093,13 +1093,17 @@ server.registerTool('update_title_blocks', {
       out.push({ layout: lay, note: 'none of the tags given is in its title block' });
       continue;
     }
-    await call('set_properties', { handles: [tb.handle], attributes: set });
-    out.push({ layout: lay, block: tb.name, set });
+    out.push({ layout: lay, block: tb.name, set, handle: tb.handle });
   }
-  // the covers and texts that show the project data by fields follow at the regen; the values stay inside their cells
-  if (props) await call('regen', {});
-  const fitted = await fitTitleBlocks(call);
-  return text({ sheets: out.filter((o) => o.set).length, layouts: out, ...(props ? { properties: props.custom } : {}), ...(fitted?.over?.length ? { overflow: fitted.over } : {}) });
+  // the properties, the attributes of every sheet, the regen (the covers and texts that show the project data follow)
+  // and the fit of the values to their cells: one Undo step
+  // a regen always: the drawing list and callouts that show these attributes follow them
+  const done = await titleUpdate(call, { custom: props?.custom ?? null, sets: out.filter((o) => o.set).map((o) => ({ handle: o.handle, attributes: o.set })), regen: true });
+  const over = done?.fit?.over ?? [];
+  return text({
+    sheets: out.filter((o) => o.set).length, layouts: out.map(({ handle, ...o }) => o), ...(props ? { properties: done?.properties?.custom ?? props.custom } : {}),
+    undo_steps: done?.undo_steps ?? 1, ...(over.length ? { overflow: over } : {}),
+  });
 });
 
 // ---------------------------------------------------------------- reviewing and tidying drawings made by others
@@ -1774,7 +1778,7 @@ server.registerTool('draw_plan', {
     'floor side by side, titled; a U stair arrives on the floor above (drawn going down there); draw_elevation / ' +
     'draw_section stack the floors; the interior tools take floor.\n' +
     '- levels: [{at, value: "+0.000"}], sections: [{from, to, label, look: left|right}], north: {at, angle}\n' +
-    '- dimensions: sides list (default ["bottom","left"]; ["bottom","left","top","right"]; false = none): chains of exterior ' +
+    '- dimensions: sides list (default: bottom and left, and top and right where their outer walls have openings; a list such as ["bottom","left"] draws those sides; false = none): chains of exterior ' +
     'openings/wall corners, grid spacing and overall size\n' +
     '- entities: extra draw_entities specs (furniture, fixtures, notes) drawn in the same step\n' +
     '- scale (100 = 1:100: text, symbols and hatch sizes), language vi|en, layers: {role: existing layer name} to follow the ' +
@@ -2214,6 +2218,26 @@ async function fitTitleBlocks(send, apply = true) {
   }
 }
 
+/**
+ * A change of the title blocks as one Undo step (bridge title_update): the drawing properties, a regen, the attributes
+ * of title blocks and the fit of the values to their cells. An earlier bridge without it: the same in a few steps.
+ * custom: {PROP: value} or null; sets: [{handle, attributes}]; regen: regen even without properties.
+ */
+async function titleUpdate(send, { custom = null, sets = [], regen = false }) {
+  try {
+    return await send('title_update', { ...(custom ? { custom } : {}), sets, regen, fit: titleBlockFits() });
+  } catch (e) {
+    if (!/Unsupported command: title_update/.test(String(e?.message ?? e))) throw e;
+  }
+  const r = {};
+  if (custom) r.properties = await send('drawing_props', { custom });
+  for (const s of sets) await send('set_properties', { handles: [s.handle], attributes: s.attributes });
+  if (custom || regen) await send('regen', {});
+  r.fit = await fitTitleBlocks(send);
+  r.undo_steps = (custom ? 1 : 0) + sets.length + (custom || regen ? 1 : 0) + 1;
+  return r;
+}
+
 /** What a call changed in the project data of the sheets drawn before, for its result. */
 const changedNote = () => (projectChanged ? { project_data_changed: projectChanged, project_data_note: 'These values changed on every sheet and cover of this drawing (they are fields of the drawing properties).' } : {});
 
@@ -2225,15 +2249,9 @@ async function projectData(given, info0) {
   const before = info0?.properties?.custom ?? {};
   const changed = Object.fromEntries(Object.entries(write).filter(([k]) => String(before[k] ?? '').trim()).map(([k, v]) => [k, { from: before[k], to: v }]));
   projectChanged = Object.keys(changed).length ? changed : null;
-  if (Object.keys(write).length) {
-    await sendNow('drawing_props', { custom: write });
-    // the sheets and covers drawn before show the new values (a regen after the change, as AutoCAD takes it in), each
-    // inside its cell
-    if (Object.values(info0.properties.custom).some((v) => String(v ?? '').trim())) {
-      await sendNow('regen', {});
-      await fitTitleBlocks(sendNow);
-    }
-  }
+  // the properties written; the sheets and covers drawn before show the new values (a regen), each inside its cell:
+  // one Undo step
+  if (Object.keys(write).length) await titleUpdate(sendNow, { custom: write, regen: true });
   return values;
 }
 
@@ -3267,7 +3285,10 @@ let verifyFinishes = async () => ({ skipped: 'the finish faces are not available
 const RulesArg = opt(z.union([Str, Obj])).describe(
   'Measurement rules: "PL6" (default: Phụ lục VI of Thông tư 13/2021/TT-BXD - openings under 0.25 m² are not deducted from masonry and ' +
   'finishes, under 1 m² from formwork, voids under 0.1 m³ from concrete; the column-beam node belongs to the beam, what lies in the slab ' +
-  'thickness to the slab), "NET" (the geometry as it is, everything deducted), or an object over a set, e.g. {base: "PL6", void: {finish: 0.5}}');
+  'thickness to the slab), "NET" (the geometry as it is, everything deducted), an object over a set, e.g. {base: "PL6", void: {finish: 0.5}}, ' +
+  'or the path of a company rule set file (.json: {name: {vi, en}, base, void: {finish, masonry, formwork, concrete}, junction, reveals, ' +
+  'decimals, note}; docs/rules-template.json). Default: the extension setting "Measurement rules" (AUTOCAD_MCP_RULES), else PL6. ' +
+  'Thông tư 37/2026/TT-BXD replaced Thông tư 13/2021 with principles only (Quyết định 1041/QĐ-BXD); PL6 stays the last detailed set.');
 const ruleName = (rules, lang) => {
   try {
     const r = typeof rules === 'object' && rules?.name ? rules : ruleSet(rules);
@@ -3458,15 +3479,19 @@ server.registerTool('draw_door_schedule', {
 
 server.registerTool('draw_stair_detail', {
   description:
-    'Stair detail sheet of the architectural set (chi tiết cầu thang) for a U stair of the plan of draw_plan: the stair plan on ' +
+    'Stair detail sheet of the architectural set (chi tiết cầu thang). type "u" (default): a U stair of the plan of draw_plan, the stair plan on ' +
     'each kind of floor (start, typical floors grouped, arrival) with the walls around it, the treads numbered, run / landing / ' +
     'width dimensions (n x going), floor and landing levels, grids and the section mark 1-1; section 1-1 along the flights (cut ' +
     'flight with its RC waist slab and landing, the flight beyond, floor slabs and walls cut, handrails with balusters, riser ' +
     'dimensions n x riser per flight, floor heights, levels); the build-up notes of treads and landing with 2h + b; and the tread ' +
     'and handrail detail (granite, mortar, brick steps, waist slab, plaster, handrail, balusters) at detail_scale, drawn apart: ' +
-    'put the two parts on one sheet with create_layout views [{window: main, scale}, {window: detail, scale: detail_scale}].',
+    'put the two parts on one sheet with create_layout views [{window: main, scale}, {window: detail, scale: detail_scale}]. type "straight" ' +
+    '(a straight or L stair): its plan (flights and quarter landing, treads numbered, walking line, n x going and width, levels, section ' +
+    'mark), section 1-1 along the first flight, the build-up notes and the tread detail. A spiral stair has no detail here (steel or ' +
+    'precast: the maker\'s drawing).',
   inputSchema: {
-    stair: z.number().int().min(0).default(0).describe('which U stair of the floor where stairs start (0 = the first)'),
+    stair: z.number().int().min(0).default(0).describe('which stair of that type on the floor where stairs start (0 = the first)'),
+    type: z.enum(['u', 'straight']).default('u').describe('u: a U stair; straight: a straight or L stair'),
     scale: z.number().positive().default(50), detail_scale: z.number().positive().default(20),
     waist: z.number().positive().default(120), landing: z.number().positive().default(120), rail: z.number().positive().default(900),
     finish: z.number().positive().default(20), at: opt(Point), plan: opt(Obj), language: opt(Lang), dry_run: z.boolean().default(false),
@@ -3475,10 +3500,14 @@ server.registerTool('draw_stair_detail', {
 }, (args) => exclusive(async () => {
   const spec = planFor(args, 'draw_stair_detail');
   const lang = args.language ?? language;
-  const r0 = engine('draw_stair_detail', () => stairDetail({
-    spec, stair: args.stair, scale: args.scale, detailScale: args.detail_scale, waist: args.waist, landing: args.landing, rail: args.rail, finish: args.finish, lang,
-  }));
-  if (!r0) throw new Error('draw_stair_detail: the plan has no U stair (stairs [{type: "u", region}] on a floor)');
+  const r0 = engine('draw_stair_detail', () => (args.type === 'straight'
+    ? flightStairDetail({ spec, stair: args.stair, scale: args.scale, detailScale: args.detail_scale, waist: args.waist, rail: args.rail, finish: args.finish, lang })
+    : stairDetail({ spec, stair: args.stair, scale: args.scale, detailScale: args.detail_scale, waist: args.waist, landing: args.landing, rail: args.rail, finish: args.finish, lang })));
+  if (!r0) {
+    throw new Error(args.type === 'straight'
+      ? 'draw_stair_detail: the plan has no straight or L stair there (stairs [{start, direction, width, treads, going}] or {type: "l", ...})'
+      : 'draw_stair_detail: the plan has no U stair (stairs [{type: "u", region}] on a floor; type: "straight" for a straight or L stair)');
+  }
   if (args.dry_run) return dryRun(r0.assumed, r0.stair);
   const { at, info } = await freeSpot(args.at, args.scale);
   const main = await drawView(placeAt(r0.main, at), args.scale, info, args.language);
@@ -3491,7 +3520,9 @@ server.registerTool('draw_stair_detail', {
 
 server.registerTool('draw_roof_plan', {
   description:
-    'Roof plan of the architectural set (mặt bằng mái) from the plan of draw_plan, for flat roofs: a copy of the top floor plan with its ' +
+    'Roof plan of the architectural set (mặt bằng mái) from the plan of draw_plan. Pitched roofs (gable, hip, several that meet): ' +
+    'the eaves, ridges, hips and valleys over the top floor plan, an arrow down each slope with its pitch (° and %), the roof area ' +
+    'on the slope and the lengths of the lines. Flat roofs: a copy of the top floor plan with its ' +
     'walls (the parapets and the stair tower) at the plan scale with its grids and dimensions, the roof of the stair tower ' +
     'hatched, the roof terrace, floor drains with falls (i=2%) and rainwater pipes, the levels of the terrace, the parapet ' +
     'top and the tower roof, names and notes (waterproofing, screed to falls, pipes).',
@@ -3509,6 +3540,16 @@ server.registerTool('draw_roof_plan', {
   const parapet = (top.spec.walls || []).find((w) => w.height !== undefined)?.height ?? 1000;
   const terrace = top.level, roofTop = top.level + (top.height ?? 3000) + 120;
   const roofSpec = { ...top.spec, openings: [], rooms: [], stairs: [], stairs_below: [], levels: [], entities: [], sections: [], balconies: [], north: top.spec.north ?? spec.north };
+  // pitched roofs: their eaves, ridges, hips and valleys and the falls, over the top floor plan
+  const model = engine('draw_roof_plan', () => buildModel(top.spec));
+  if (model.roofs.some((R) => R.type !== 'flat')) {
+    const base = await planCopy('draw_roof_plan', { ...roofSpec, rooms: [] }, args, sc, { doors: false, roomLabels: false, levels: false });
+    const pr = engine('draw_roof_plan', () => pitchedRoofPlan(model.roofs.filter((R) => R.type !== 'flat'), { scale: sc, lang, layers: { line: ROLE.elevation_outline, text: ROLE.text, style: TEXT_STYLE } }));
+    const extra = pr.entities.map((e) => shiftEntity(e, base.offset));
+    sheetTitle(base, args.title ?? (lang === 'en' ? 'ROOF PLAN' : 'MẶT BẰNG MÁI'), sc, extra);
+    const res = await drawPlanCopy(base, extra, sc, lang);
+    return text({ offset: base.offset, roof_area_m2: pr.area, lines: pr.lines, count: res.count, bounds: res.bounds });
+  }
   const base = await planCopy('draw_roof_plan', roofSpec, args, sc, { doors: false, roomLabels: false, levels: false });
   const rp = engine('draw_roof_plan', () => roofPlan({ top, terrace, roof: roofTop, parapet, fall: args.fall, scale: sc, lang }));
   const extra = rp.entities.map((e) => shiftEntity(e, base.offset));
@@ -3545,13 +3586,48 @@ server.registerTool('draw_drawing_list', {
   description:
     'Drawing list (danh mục bản vẽ) of the set in this drawing: a table of its sheets (number, title, scale, paper). sheets ' +
     'default to the layouts create_layout made in this drawing in this session; or give sheets [{number, title, scale, paper, ' +
-    'note}]. item names the set (KIẾN TRÚC, KẾT CẤU, NỘI THẤT). Put it on the first sheet of the set (e.g. KT-00).',
+    'note}]. item names the set (KIẾN TRÚC, KẾT CẤU, NỘI THẤT). Put it on the first sheet of the set (e.g. KT-00). The ' +
+    'sheets of this session are listed by fields: the number, the drawing name and the scale follow the layouts and ' +
+    'their title blocks (a sheet renamed or retitled updates the list at the next regen); a title block with a sheet ' +
+    'cell (TỜ) gets its place in the set (3/12).',
   inputSchema: { sheets: opt(Specs), item: opt(Str), scale: z.number().positive().default(50), at: opt(Point), language: opt(Lang) },
   annotations: EDIT,
 }, (args) => exclusive(async () => {
   const info0 = await sendNow('drawing_info', {});
-  const sheets = args.sheets ?? sheetsMade.get(info0.name) ?? [];
+  let sheets = args.sheets ?? sheetsMade.get(info0.name) ?? [];
   if (!sheets.length) throw new Error('draw_drawing_list: no sheets: make the layouts with create_layout first (or give sheets)');
+  // the sheets made in this session: fields of their layouts and title blocks, and each sheet's place in the set
+  if (!args.sheets && info0.properties) {
+    const layouts = new Set((info0.layouts || []).map((l) => String(typeof l === 'string' ? l : l?.name).toLowerCase()));
+    const sets = [];
+    const listed = [];
+    for (const [i, s] of sheets.entries()) {
+      if (!layouts.has(String(s.layout).toLowerCase())) {
+        listed.push(s);
+        continue;
+      }
+      let tags = {};
+      try {
+        const q = await sendNow('query_entities', { space: s.layout, types: ['INSERT'], limit: 200 });
+        const tb = (q.entities || []).find((e) => e.attributes && 'TEN_BAN_VE' in e.attributes);
+        if (tb) {
+          tags = tb.attributes;
+          if ('TO' in tags) sets.push({ handle: tb.handle, attributes: { TO: `${i + 1}/${sheets.length}` } });
+        }
+      } catch {
+        tags = {};
+      }
+      const f = (tag) => FIELD.sheetAttr(s.layout, tag);
+      listed.push({
+        ...s,
+        number: s.number === s.layout ? FIELD.layoutRef(s.layout) : s.number,
+        title: 'TEN_BAN_VE' in tags ? ('TEN_BAN_VE_2' in tags && String(tags.TEN_BAN_VE_2 ?? '').trim() ? `${f('TEN_BAN_VE')} ${f('TEN_BAN_VE_2')}` : f('TEN_BAN_VE')) : s.title,
+        scale: 'TY_LE' in tags ? f('TY_LE') : s.scale,
+      });
+    }
+    sheets = listed;
+    if (sets.length) await titleUpdate(sendNow, { sets });
+  }
   const sc = args.scale;
   const { at, info } = await freeSpot(args.at, sc);
   const r = drawingList({ sheets, at: [at[0], at[1] + (sheets.length + 2) * 8 * sc], scale: sc, item: args.item, lang: args.language ?? language });
@@ -3768,6 +3844,115 @@ server.registerTool('draw_ceiling_plan', {
     offset: base.offset, ceilings, lights: cp.lights, assumed: assumedOrNone(assumed), warnings: cp.warnings.length ? cp.warnings : undefined,
     count: res.count, bounds: res.bounds, ...sideOut(sb.side),
   });
+}));
+
+server.registerTool('draw_key_plan', {
+  description:
+    'Key plans of a set, as copies of the plan of draw_plan at 1:50 (one floor of a building): kind "doors" = door and ' +
+    'window location plan (mặt bằng định vị cửa): every opening with its tag, and beside the plan a table of the tags ' +
+    '(type, width x height, count; untagged openings are listed in notes); kind "elevations" = elevation key plan (mặt ' +
+    'bằng hướng nhìn): an elevation key (A top, B right, C bottom, D left, as draw_interior_elevation names the walls) in ' +
+    'each room or in rooms [names], clear of the room name, with the room names; no furniture. Both are views ' +
+    '(update: true redraws them in place).',
+  inputSchema: {
+    kind: z.enum(['doors', 'elevations']),
+    rooms: opt(jsonish(z.array(Str))).describe('elevations: the rooms that get a key (default every room but stairs and outdoor spaces)'),
+    offset: opt(Point), scale: z.number().positive().default(50), title: opt(Str), plan: opt(Obj), language: opt(Lang), floor: FloorArg, ...PlanCopyArgs,
+  },
+  annotations: EDIT,
+}, (args) => exclusive(async () => {
+  const { spec, offset: at0, label: floorLabel } = floorFor(args, 'draw_key_plan');
+  const sc = args.scale;
+  const lang = args.language ?? language;
+  const en = lang === 'en';
+  const warnings = [];
+  const extra = [];
+  if (args.kind === 'doors') {
+    const base = await planCopy('draw_key_plan', spec, args, sc, { levels: false, dimensions: args.dimensions ?? undefined, interiorDims: args.interior_dimensions });
+    const TYPE = en
+      ? { door: 'Single door', double_door: 'Double door', sliding: 'Sliding door', window: 'Window', opening: 'Opening' }
+      : { door: 'Cửa đi 1 cánh', double_door: 'Cửa đi 2 cánh', sliding: 'Cửa lùa', window: 'Cửa sổ', opening: 'Ô thoáng' };
+    const groups = new Map();
+    let untagged = 0;
+    for (const o of spec.openings || []) {
+      if (!o.tag) {
+        if (o.type !== 'opening') untagged++;
+        continue;
+      }
+      const type = o.type ?? 'door';
+      const k = String(o.tag);
+      const g = groups.get(k) ?? { tag: k, type: TYPE[type] ?? type, size: `${o.width ?? ''}${o.height ? `x${o.height}` : ''}`, n: 0, sizes: new Set() };
+      g.n++;
+      g.sizes.add(`${o.width ?? ''}x${o.height ?? ''}`);
+      groups.set(k, g);
+    }
+    for (const g of groups.values()) if (g.sizes.size > 1) warnings.push(`${g.tag}: openings of different sizes share the tag (${[...g.sizes].join(', ')}): give each size its own tag`);
+    if (untagged) warnings.push(en ? `${untagged} opening(s) without a tag are not in the table: give openings[].tag` : `${untagged} cửa chưa có ký hiệu nên không có trong bảng: ghi openings[].tag`);
+    const rows = [
+      en ? ['TAG', 'TYPE', 'SIZE (mm)', 'QTY'] : ['KÝ HIỆU', 'LOẠI', 'KÍCH THƯỚC (mm)', 'SỐ LƯỢNG'],
+      ...[...groups.values()].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true })).map((g) => [g.tag, g.type, g.size, g.n]),
+    ];
+    if (rows.length > 1) {
+      extra.push({
+        type: 'table', at: [base.bounds.max[0] + 15 * sc, base.bounds.max[1]], title: en ? 'OPENINGS' : 'BẢNG KÝ HIỆU CỬA', rows,
+        height: 2.5 * sc, row_height: 8 * sc, col_widths: [20, 40, 35, 22].map((w) => w * sc), layer: ROLE.text, style: TEXT_STYLE,
+      });
+    }
+    sheetTitle(base, args.title ?? `${en ? 'DOOR AND WINDOW LOCATION PLAN' : 'MẶT BẰNG ĐỊNH VỊ CỬA'}${floorLabel}`, sc, extra);
+    const res = await drawPlanCopy(base, extra, sc, lang);
+    return text({ offset: base.offset, tags: rows.length - 1, openings: [...groups.values()].map((g) => ({ tag: g.tag, type: g.type, size: g.size, count: g.n })), warnings: warnings.length ? warnings : undefined, count: res.count, bounds: res.bounds });
+  }
+  // elevations: a key in each room, clear of its name
+  const rooms = await roomOutlines(spec, 'draw_key_plan', at0);
+  const names = args.rooms ?? (spec.rooms || []).map((r) => String(r.name)).filter((n) => !ROOM.stairs.test(n) && !ROOM.outdoor.test(n));
+  const kr = 3.5 * sc * 1.95;
+  const hard = (spec.rooms || []).map((r) => {
+    const w = (String(r.name).length * 0.55 + 2) * 2.5 * sc / 2, h = 3 * 2.5 * sc;
+    return [r.at[0] - w, r.at[1] - h, r.at[0] + w, r.at[1] + h];
+  });
+  const keys = [];
+  for (const name of names) {
+    const poly = rooms[name];
+    if (!poly) {
+      warnings.push(`${name}: no such room in the plan`);
+      continue;
+    }
+    const p = freePoint(poly, hard, [2 * kr, 2 * kr], centroid(poly), []);
+    if (!p) {
+      warnings.push(`${name}: the room is too small for an elevation key`);
+      continue;
+    }
+    hard.push([p[0] - kr, p[1] - kr, p[0] + kr, p[1] + kr]);
+    keys.push({ name, at: [p[0], p[1]] });
+  }
+  const base = await planCopy('draw_key_plan', spec, args, sc, { levels: false, dimensions: args.dimensions ?? undefined, interiorDims: args.interior_dimensions });
+  for (const k of keys) elevationKey([k.at[0] + base.offset[0], k.at[1] + base.offset[1]], sc, extra, undefined, k.name);
+  sheetTitle(base, args.title ?? `${en ? 'ELEVATION KEY PLAN' : 'MẶT BẰNG HƯỚNG NHÌN'}${floorLabel}`, sc, extra);
+  const res = await drawPlanCopy(base, extra, sc, lang);
+  return text({ offset: base.offset, keys: keys.map((k) => k.name), warnings: warnings.length ? warnings : undefined, count: res.count, bounds: res.bounds });
+}));
+
+server.registerTool('draw_detail_callout', {
+  description:
+    'Detail callout (ký hiệu chỉ dẫn chi tiết): a circle split by a line, the detail number above and the sheet it is ' +
+    'drawn on below, with a leader to the place it details. sheet: the layout of that detail (create_layout); the sheet ' +
+    'number is a field of that layout, so it follows the layout when it is renamed (a sheet not made yet: plain text, ' +
+    'drawn again with update: true once it is). at: the circle centre in the model, to: the point it details.',
+  inputSchema: {
+    at: Point, detail: z.union([Str, z.number()]), sheet: opt(Str), to: opt(Point), scale: z.number().positive().default(50),
+    name: opt(Str).describe('A name for the view (several callouts: one name each, so update: true redraws the right one)'), language: opt(Lang),
+  },
+  annotations: EDIT,
+}, (args) => exclusive(async () => {
+  const info0 = await sendNow('drawing_info', {});
+  const layouts = (info0.layouts || []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
+  const sheet = args.sheet ? layouts.find((l) => l.toLowerCase() === String(args.sheet).toLowerCase()) : null;
+  const warnings = [];
+  if (args.sheet && !sheet) warnings.push(`no layout ${args.sheet} yet: the sheet number is plain text; draw the callout again with update: true once the layout is made`);
+  const sheetText = sheet && info0.properties ? FIELD.layoutRef(sheet) : (args.sheet ?? '-');
+  const ents = detailCallout({ at: args.at, detail: args.detail, sheetText, to: args.to ?? null, scale: args.scale });
+  const res = await drawView(ents, args.scale, info0, args.language);
+  return text({ count: res.count, bounds: res.bounds, sheet: sheet ?? args.sheet ?? null, field: !!(sheet && info0.properties), warnings: warnings.length ? warnings : undefined });
 }));
 
 server.registerTool('draw_interior_elevation', {

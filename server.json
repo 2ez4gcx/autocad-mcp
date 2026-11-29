@@ -3,7 +3,7 @@
   "name": "io.github.2ez4gcx/autocad-mcp",
   "title": "AutoCAD MCP",
   "description": "AI drafting for construction in AutoCAD: KT/KC/NT, MEP, TCVN calc, quantities, sheets, PDF.",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "websiteUrl": "https://github.com/2ez4gcx/autocad-mcp",
   "repository": {
     "url": "https://github.com/2ez4gcx/autocad-mcp",
@@ -12,7 +12,7 @@
   },
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/2ez4gcx/autocad-mcp/v1.5.1/mcpb/icon.png",
+      "src": "https://raw.githubusercontent.com/2ez4gcx/autocad-mcp/v1.6.0/mcpb/icon.png",
       "mimeType": "image/png",
       "sizes": [
         "512x512"
@@ -22,9 +22,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/2ez4gcx/autocad-mcp/releases/download/v1.5.1/autocad-mcp-1.5.1.mcpb",
-      "version": "1.5.1",
-      "fileSha256": "84d673d5bc1be3925c18c4c2a95e6176251e0b56a9a85bc7ab5c823d110d9b17",
+      "identifier": "https://github.com/2ez4gcx/autocad-mcp/releases/download/v1.6.0/autocad-mcp-1.6.0.mcpb",
+      "version": "1.6.0",
+      "fileSha256": "e8ebbcf4ccacbe4853cf5840a8899d261d30ec1960a9a4ccb2e88a14fd1a3741",
       "transport": {
         "type": "stdio"
       },

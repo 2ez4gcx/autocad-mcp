@@ -784,7 +784,15 @@ test('walls: outer walls and partitions by their place, their default thickness;
   const bare = { walls: [{ points: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], closed: true }, { points: [[3000, 0], [3000, 4000]] }],
     openings: [{ wall: 0, segment: 0, at: [1500, 0], width: 900, type: 'door' }, { wall: 0, segment: 2, at: [1500, 4000], width: 1200, type: 'window' }], rooms: [{ name: 'A', at: [1500, 2000] }, { name: 'B', at: [4500, 2000] }] };
   const codes = presentationCheck({ plan: bare, views: [{ tool: 'draw_plan' }], layouts: [] }).items.map((i) => i.code);
-  assert.deepEqual(codes, ['grids', 'dimsSide', 'interior', 'tags', 'levels', 'north', 'noSection', 'elevations', 'sheets']);
+  assert.deepEqual(codes, ['grids', 'interior', 'tags', 'levels', 'north', 'noSection', 'elevations', 'sheets']);
+  // the top side has a window: draw_plan dimensions it by default; given only bottom and left, the checklist asks for it
+  const { buildPlan } = await import('../src/plan.mjs');
+  const chains = (sp) => buildPlan(sp).entities.filter((e) => e.type === 'dim_chain');
+  const top = (sp) => chains(sp).filter((e) => e.direction === 'horizontal' && e.at[1] > 4000).length;
+  assert.ok(top(bare) >= 2 && top({ ...bare, dimensions: ['bottom', 'left'] }) === 0);
+  // the right side has no opening: no chain there by default
+  assert.equal(chains(bare).filter((e) => e.direction === 'vertical' && e.at[0] > 6000).length, 0);
+  assert.deepEqual(presentationCheck({ plan: { ...bare, dimensions: ['bottom', 'left'] }, views: [{ tool: 'draw_plan' }], layouts: [] }).items.map((i) => i.code).slice(0, 2), ['grids', 'dimsSide']);
   // the same plan made complete, drawn with its section, two elevations, the door schedule, on sheets with a list
   const full = { ...bare, grids: { x: [0, 3000, 6000], y: [0, 4000] }, dimensions: ['bottom', 'left', 'top', 'right'], interior_dimensions: true,
     openings: bare.openings.map((o, i) => ({ ...o, tag: i ? 'S1' : 'D1' })), levels: [{ at: [1500, 1000], value: '±0.000' }], north: { at: [8000, 3000] }, sections: [{ from: [4500, -1000], to: [4500, 5000], label: 'A' }] };
@@ -865,6 +873,91 @@ test('English sets: the titles and attributes the engines write themselves are E
   } finally {
     setDrawingLanguage('vi');
   }
+});
+
+test('roofs as planes: hips of two pitches, roofs that meet in valleys, measured exactly', async () => {
+  const { roofModel, roofTopAt } = await import('../src/roofs.mjs');
+  const DEG = Math.PI / 180, base = { overhang: 500, thickness: 150, base: 3600 };
+  const sum = (m) => m.faces.reduce((s, f) => s + f.slope, 0);
+  const lines = (m, k) => m.lines.filter((l) => l.kind === k).map((l) => Math.round(l.length * 1e4) / 1e4);
+  // a gable 10 x 6 with 500 overhang at 30°: 11 x 7 on plan over cos 30, one ridge of 11 m
+  let m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [10000, 6000]] }]);
+  assert.ok(near(sum(m), 77 / Math.cos(30 * DEG), 1e-9) && near(lines(m, 'ridge')[0], 11, 1e-9));
+  // a hip of one pitch: the same area, a ridge of 11 - 7 m, four hips
+  m = roofModel([{ ...base, type: 'hip', ridge: 'x', pitch: 30, region: [[0, 0], [10000, 6000]] }]);
+  assert.ok(near(sum(m), 77 / Math.cos(30 * DEG), 1e-9) && near(lines(m, 'ridge')[0], 4, 1e-9));
+  assert.deepEqual(lines(m, 'hip'), Array(4).fill(Math.round(Math.hypot(3.5 * Math.SQRT2, 3.5 * Math.tan(30 * DEG)) * 1e4) / 1e4));
+  // ends at 45°: the ridge ends (its height) / tan 45 in from the end eaves
+  m = roofModel([{ ...base, type: 'hip', ridge: 'x', pitch: 30, pitch_end: 45, region: [[0, 0], [10000, 6000]] }]);
+  const h = 3.5 * Math.tan(30 * DEG), d = h / Math.tan(45 * DEG);
+  assert.ok(near(sum(m), (2 * ((22 - 2 * d) / 2) * 3.5) / Math.cos(30 * DEG) + (2 * (7 * d) / 2) / Math.cos(45 * DEG), 1e-9));
+  assert.ok(near(lines(m, 'ridge')[0], 11 - 2 * d, 1e-4) && lines(m, 'hip').every((x) => near(x, Math.hypot(d, 3.5, h), 1e-4)));
+  assert.ok(near(roofTopAt({ ...base, type: 'hip', ridge: 'x', pitch: 30, pitch_end: 45, region: [[0, 0], [10000, 6000]] }, [5000, 3000]), 3600 + 3000 * Math.tan(30 * DEG), 1e-6));
+  // an L of two gables: what lies under the other roof is not counted (the plan of the union over cos 30), valleys
+  m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [12000, 6000]] }, { ...base, type: 'gable', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }]);
+  assert.ok(near(sum(m), (13 * 7 + 7 * 13 - 7 * 7) / Math.cos(30 * DEG), 1e-6) && lines(m, 'valley').length === 4, `${sum(m)} ${lines(m, 'valley')}`);
+  // a gable that runs into a hip roof up to its ridge: no overhang at that end, its ridge ends on the hip's ridge
+  m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [9000, 6000]] }, { ...base, type: 'hip', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }]);
+  assert.ok(lines(m, 'ridge').some((x) => near(x, 9.5, 1e-6)) && lines(m, 'valley').length >= 2, JSON.stringify(m.lines.map((l) => [l.kind, l.length])));
+  m = roofModel([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [12000, 6000]] }, { ...base, type: 'gable', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }]);
+  // the roof plan of the L: the eaves less where one roof stands over the other, the lines, an arrow and its pitch on each slope
+  const { pitchedRoofPlan } = await import('../src/roofs.mjs');
+  const rp = pitchedRoofPlan([{ ...base, type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [12000, 6000]] }, { ...base, type: 'gable', ridge: 'y', pitch: 30, region: [[6000, 0], [12000, 12000]] }], { scale: 100 });
+  assert.ok(near(rp.area, sum(m), 1e-3) && rp.entities.filter((e) => e.type === 'text').every((e) => e.text === '30° (i=58%)') && rp.entities.filter((e) => e.type === 'polyline').length === 4);
+});
+
+test('a gable over a building of floors: the gable walls stop under the roof, not a floor higher', () => {
+  const spec = { grids: { x: [0, 6000, 12000] }, roofs: [{ type: 'gable', ridge: 'x', pitch: 30, region: [[0, 0], [12000, 6000]] }],
+    floors: [{ walls: [{ id: 'O', points: [[0, 0], [12000, 0], [12000, 6000], [0, 6000]], closed: true, thickness: 200 }] }, {}] };
+  const s = buildSection(spec, { from: [-2000, 1700], to: [14000, 1700], at: [0, 0], scale: 100 });
+  // the roof at 3600 + 3300 = 6900 at the eave line, 1700 - (-500)... the underside over the cut at 6900 + (3000 - 1300) tan 30 - 150 / cos 30
+  const under = 6900 + 1700 * Math.tan(Math.PI / 6) - 150 / Math.cos(Math.PI / 6);
+  assert.ok(s.levels.every((l) => l < 8000) && s.levels.some((l) => Math.abs(l - under) < 1), JSON.stringify(s.levels));
+});
+
+test('straight and L stairs: wells in the slab above, design, concrete, bars, section and detail', async () => {
+  const { structuralCalc } = await import('../src/calc.mjs');
+  const { solidModel } = await import('../src/solids.mjs');
+  const { flightStairDetail } = await import('../src/stair.mjs');
+  const LS = { type: 'l', start: [3800, 2500], direction: 90, width: 900, treads: [8, 7], going: 260, turn: 'left' };
+  const H = { grids: { x: [100, 4900], y: [100, 9900] }, heights: { ground: -450 },
+    floors: [{ walls: [{ id: 'W1', points: [[100, 100], [4900, 100], [4900, 9900], [100, 9900]], closed: true, thickness: 200 }], stairs: [LS], rooms: [{ name: 'PHÒNG KHÁCH', at: [2500, 8500] }] },
+      { rooms: [{ name: 'PHÒNG NGỦ', at: [2500, 8500] }] }, { name: 'TUM', height: 2800, walls: [{ id: 'T1', points: [[100, 100], [2650, 100], [2650, 3000], [100, 3000]], closed: true, thickness: 200 }], rooms: [{ name: 'SÂN THƯỢNG', at: [3800, 6000] }] }] };
+  assert.equal(floorsOf(H)[1].spec.wells_below.length, 3, 'two flights and the landing open the slab above');
+  const R = structuralCalc({ spec: H });
+  assert.ok(R.stairs.length === 1 && R.stairs[0].main.ok);
+  const st = solidModel(R, {}).solids.filter((x) => x.kind === 'stair');
+  // two flights on the slope and the landing, by formula; the model measures the same
+  const f1 = Math.hypot(8 * 260, 3600 * 9 / 17), f2 = Math.hypot(7 * 260, 3600 * 8 / 17);
+  assert.ok(st.length === 1 && near(st[0].value, (f1 / 1000 + 0.9 + f2 / 1000) * 0.9 * 0.12, 1e-4) && near(st[0].net, st[0].value, 1e-3), JSON.stringify(st.map((x) => [x.formula, x.value, x.net])));
+  const r = flightStairDetail({ spec: H, stair: 0 });
+  assert.ok(r.stair.type === 'l' && r.stair.risers === 17 && r.main.some((e) => e.type === 'text' && e.text === 'MẶT CẮT 1-1') && r.detail.length > 10);
+});
+
+test('company rule sets from a file; the default from the setting', async () => {
+  const { ruleSet, checkRuleSet } = await import('../src/rules.mjs');
+  const R = ruleSet(new URL('../../docs/rules-template.json', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  assert.deepEqual(R.void, { finish: 0.25, masonry: 0.25, formwork: 1, concrete: 0.1 });
+  assert.throws(() => checkRuleSet({ void: { finsh: 1 } }), /void.finsh/);
+  assert.throws(() => checkRuleSet({ junction: ['slab', 'roof'] }), /junction/);
+  const was = process.env.AUTOCAD_MCP_RULES;
+  try {
+    process.env.AUTOCAD_MCP_RULES = 'NET';
+    assert.equal(ruleSet().void.finish, 0);
+    process.env.AUTOCAD_MCP_RULES = '${user_config.rules}';
+    assert.equal(ruleSet().void.finish, 0.25, 'an unset extension setting is the default');
+  } finally {
+    if (was === undefined) delete process.env.AUTOCAD_MCP_RULES;
+    else process.env.AUTOCAD_MCP_RULES = was;
+  }
+});
+
+test('key plans, callouts and the drawing list by fields', async () => {
+  const { FIELD, detailCallout } = await import('../src/standards.mjs');
+  assert.equal(FIELD.layoutRef('KT-05'), '%<\\AcObjProp Object({layout:KT-05}).Name \\f "%tc1">%');
+  assert.equal(FIELD.sheetAttr('KT-01', 'TEN_BAN_VE'), '%<\\AcObjProp Object({attr:KT-01:TEN_BAN_VE}).TextString>%');
+  const c = detailCallout({ at: [0, 0], detail: 3, sheetText: FIELD.layoutRef('KT-05'), to: [1000, -2000], scale: 50 });
+  assert.ok(c.some((e) => e.type === 'circle' && e.radius === 250) && c.some((e) => e.type === 'text' && e.text === '3') && c.some((e) => e.text?.includes('{layout:KT-05}')) && c.filter((e) => e.type === 'line').length === 2);
 });
 
 test('columns in eccentric compression: random eccentricity, second order, large and small eccentricity', () => {
@@ -3100,7 +3193,7 @@ test('electrical set: boards, switches by the doors, sockets, air conditioners, 
   assert.ok(Q.rows.some((r) => /^MCB 2P 32A$/.test(r.item ?? '') && r.plus === 1), 'the spare way of the main board is counted');
 });
 
-test('plumbing set: shaft and stacks, fixtures, supply and drainage runs, septic tank, calculation, quantities', () => {
+test('plumbing set: shaft and stacks, fixtures, supply and drainage runs, septic tank, calculation, quantities', async () => {
   const floors = mepFloorsOf();
   const D = plumbingDesign({ floors, roofDrains: [{ at: [400, 400] }, { at: [5600, 8600] }] });
   assert.equal(D.shafts.length, 1, 'the WCs are stacked: one shaft');
@@ -3149,6 +3242,19 @@ test('plumbing set: shaft and stacks, fixtures, supply and drainage runs, septic
   assert.ok(D2.shafts[0].stacks.rain && D2.floors[0].downpipes.some((d) => d.shaft) && D2.shafts[0].d >= 380);
   const Q = plumbingQuantities(D);
   assert.ok(Q.rows.some((r) => /^Ống thoát xí uPVC D110$/.test(r.item ?? '')) && Q.rows.some((r) => /^Bể tự hoại 3 ngăn/.test(r.item ?? '')));
+  // the fittings counted at the nodes of the 3D network, not a lump sum: a tee where each floor's toilet joins the soil
+  // stack, an elbow at the foot of each downpipe, an end connector at every tap
+  const fit = (re) => Q.rows.filter((r) => re.test(r.item ?? '')).reduce((t, r) => t + r.q, 0);
+  assert.ok(!Q.rows.some((r) => /25%/.test(r.item ?? '')), 'no lump sum');
+  assert.equal(fit(/^Tê uPVC D110 \(Ống thoát xí/), D.floors.filter((F) => F.fixtures.some((x) => x.kind === 'toilet')).length);
+  assert.equal(fit(/^Cút 90° uPVC D90 \(Ống thoát nước mưa/), 2 * new Set(D.floors.flatMap((F) => F.downpipes.map((d) => d.at.join(',')))).size);
+  const taps = D.floors.reduce((t, F) => t + F.fixtures.length + F.fixtures.filter((x) => x.hotAt).length, 0);
+  assert.ok(fit(/^Đầu nối .* PPR /) >= taps, `${fit(/^Đầu nối .* PPR /)} >= ${taps}`);
+  // the network on its own: an L of two pipes is one elbow, a branch on a pipe a tee, the lengths through the fittings
+  const { pipeNetwork } = await import('../src/pipenet.mjs');
+  const N = pipeNetwork([{ sys: 'cold', dn: 25, pts: [[0, 0, 300], [3000, 0, 300], [3000, 2000, 300]] }, { sys: 'cold', dn: 20, pts: [[1000, 0, 300], [1000, 0, 1100]] }]);
+  assert.deepEqual(N.fittings.map((f) => `${f.kind} ${f.size} ${f.count}`).sort(), ['elbow90 D25 1', 'end D20 1', 'end D25 2', 'tee D25/20 1']);
+  assert.ok(near(N.lengths.get('cold|25'), 5, 1e-9) && near(N.lengths.get('cold|20'), 0.8, 1e-9));
   const wb = plumbingWorkbook(D, Q);
   assert.ok(wb.subarray(0, 2).toString() === 'PK' && (wb.toString('latin1').match(/<f>/g) || []).length > 20, 'live formulas');
   assert.ok(!wb.toString('utf8').includes('>NaN<'), 'every measured length is a number');
@@ -3263,8 +3369,8 @@ async function smoke() {
     const list = await rpc('tools/list', {});
     assert.ok(list.result, list.error?.message);
     const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.length, 81, names.join(','));
-    for (const t of ['draw_plan', 'screenshot', 'install_autocad_bridge', 'quantity_takeoff', 'draw_electrical_plan', 'draw_plumbing_plan', 'plumbing_calc', 'measure_model', 'verify_quantities', 'list_views', 'standardize_layers', 'close_drawing', 'read_plan', 'revision_cloud', 'compare_drawings', 'stretch_entities', 'replace_text', 'convert_vietnamese_text', 'describe_drawing', 'check_annotations', 'list_texts', 'update_texts', 'clean_drawing', 'describe_folder', 'manage_images', 'retitle_view', 'update_title_blocks', 'lighting_calc']) assert.ok(names.includes(t));
+    assert.equal(names.length, 83, names.join(','));
+    for (const t of ['draw_plan', 'screenshot', 'install_autocad_bridge', 'quantity_takeoff', 'draw_electrical_plan', 'draw_plumbing_plan', 'plumbing_calc', 'measure_model', 'verify_quantities', 'list_views', 'standardize_layers', 'close_drawing', 'read_plan', 'revision_cloud', 'compare_drawings', 'stretch_entities', 'replace_text', 'convert_vietnamese_text', 'describe_drawing', 'check_annotations', 'list_texts', 'update_texts', 'clean_drawing', 'describe_folder', 'manage_images', 'retitle_view', 'update_title_blocks', 'lighting_calc', 'draw_key_plan', 'draw_detail_callout']) assert.ok(names.includes(t));
     const ping = await rpc('tools/call', { name: 'ping', arguments: {} });
     assert.equal(ping.result.isError, true);
     assert.match(ping.result.content[0].text, /Cannot connect to AutoCAD/);

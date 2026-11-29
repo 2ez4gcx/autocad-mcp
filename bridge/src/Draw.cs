@@ -75,9 +75,44 @@ namespace AcadMcp
 
         public static bool IsFieldCode(string s) => s != null && s.Contains("%<\\");
 
-        /// <summary>{h:HANDLE} in a field code becomes the object id of that entity (%&lt;\_ObjId n&gt;%).</summary>
+        /// <summary>
+        /// {h:HANDLE} in a field code becomes the object id of that entity (%&lt;\_ObjId n&gt;%), {layout:NAME} the
+        /// object id of that layout (a callout that shows the sheet's name, and follows it when it is renamed).
+        /// </summary>
         public static string ResolveField(Database db, string code)
         {
+            code = System.Text.RegularExpressions.Regex.Replace(code, @"\{layout:([^}]+)\}", m =>
+            {
+                using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+                {
+                    var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+                    foreach (DBDictionaryEntry e in dict)
+                        if (e.Key.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) return ObjId(e.Value);
+                }
+                throw new McpError("field: no layout " + m.Groups[1].Value);
+            });
+            // {attr:LAYOUT:TAG}: the attribute TAG of the title block on that layout (its name, its scale...)
+            code = System.Text.RegularExpressions.Regex.Replace(code, @"\{attr:([^}:]+):([^}:]+)\}", m =>
+            {
+                using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+                {
+                    var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+                    foreach (DBDictionaryEntry e in dict)
+                    {
+                        if (!e.Key.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) continue;
+                        var lay = (Layout)tr.GetObject(e.Value, OpenMode.ForRead);
+                        var space = (BlockTableRecord)tr.GetObject(lay.BlockTableRecordId, OpenMode.ForRead);
+                        foreach (ObjectId id in space)
+                        {
+                            if (!(tr.GetObject(id, OpenMode.ForRead) is BlockReference br)) continue;
+                            foreach (ObjectId aid in br.AttributeCollection)
+                                if (tr.GetObject(aid, OpenMode.ForRead) is AttributeReference ar && ar.Tag.Equals(m.Groups[2].Value, StringComparison.OrdinalIgnoreCase)) return ObjId(aid);
+                        }
+                        throw new McpError("field: layout " + m.Groups[1].Value + " has no attribute " + m.Groups[2].Value);
+                    }
+                }
+                throw new McpError("field: no layout " + m.Groups[1].Value);
+            });
             return System.Text.RegularExpressions.Regex.Replace(code, @"\{h:([0-9A-Fa-f]+)\}", m =>
             {
                 ObjectId id;

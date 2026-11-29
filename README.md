@@ -10,11 +10,11 @@ AutoCAD MCP lets Claude work directly in the drawing you have open in AutoCAD. I
 
 It works like [SketchUp MCP](https://github.com/2ez4gcx/sketchup-mcp): a Claude Desktop extension (`.mcpb`) that runs on the Node.js built into Claude Desktop, plus a small add-in that runs inside AutoCAD (the **ACAD MCP Bridge**, a .NET add-in). No Python or Node.js install is needed.
 
-Current version: **1.5.1** - [download it from Releases](https://github.com/2ez4gcx/autocad-mcp/releases/latest). Also listed in the official [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.2ez4gcx/autocad-mcp) as `io.github.2ez4gcx/autocad-mcp`.
+Current version: **1.6.0** - [download it from Releases](https://github.com/2ez4gcx/autocad-mcp/releases/latest). Also listed in the official [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.2ez4gcx/autocad-mcp) as `io.github.2ez4gcx/autocad-mcp`.
 
 ## Features
 
-81 tools. Lengths are in drawing units (mm in a metric drawing), areas in m², angles in degrees counter-clockwise from +X.
+83 tools. Lengths are in drawing units (mm in a metric drawing), areas in m², angles in degrees counter-clockwise from +X.
 
 | Group | Tools |
 |---|---|
@@ -84,6 +84,8 @@ Highlights:
 - **Assumptions confirmed before drawing:** a drawing tool called without `confirmed: true` draws nothing when it would assume values the request did not give (wall thicknesses, heights, roof, finishes, sizes...): it returns them for the user to confirm or change, then the call is made again with `confirmed: true`. Redrawing a view in place (`update: true`) keeps what was confirmed. `AUTOCAD_MCP_CONFIRM=0` turns this off for scripted runs.
 - **Outer walls and partitions:** a wall with no thickness is 200 when it stands on the outside of the building and 100 when it is a partition between rooms (found from the plan itself); `wall_thickness` and `partition_thickness` change them.
 - **Project data once, on every sheet (fields):** the project, location, item, client, consultant, contract, phase and the people who sign are kept once in the drawing properties (DWGPROPS, Custom) and the title blocks and the cover show them by fields. A sheet that does not give them shows what the drawing has; `update_title_blocks` with `project: {...}` (or DWGPROPS in AutoCAD) changes them on every sheet at once. The scale (viewport) and the drawing number (layout name) were fields already. Every value and label is fitted to its cell, again after a change, and `check_drawing` reports a value wider than its cell.
+- **Key plans and callouts:** `draw_key_plan` draws the door and window location plan (every opening tagged, a table of the tags with type, size and count) or the elevation key plan (a key A B C D in each room); `draw_detail_callout` the detail callout bubble, whose sheet number is a field of that layout: rename the sheet and the callout follows. The drawing list lists the sheets by fields too (number, drawing name and scale follow the layouts and their title blocks) and puts each sheet's place (3/12) in a title block that has a sheet cell.
+- **Dimensions on every side with openings:** by default the plan dimensions the bottom and the left, and the top and the right where their outer walls have openings.
 - **Is the set complete?** `check_drawing` adds a `presentation` checklist for a drawing these tools made: grid lines, dimension chains on every side with openings, interior dimensions, room names, opening tags, level marks, north arrow, sections and their cut lines on the plan, elevations, door schedule, sheets and drawing list, each with how to fix it.
 - **Accuracy checks built in:**
   - `attach_image` fits the scale of a scan or photo to several printed dimensions and says how far each is off and whether the image is stretched; `dimension_chains` checks that the parts of a printed chain add up to its total before anything is drawn.
@@ -96,7 +98,10 @@ Highlights:
 - **More geometry:**
   - Curved walls: `bulges` on a wall (as in a polyline) make an arc of short chords, at most 5 mm off the true curve, so elevations, room areas and quantities follow it; a door or window on the curve stands in a straight chord of its own.
   - Hip roofs (`type: "hip"`): elevations from every side, sections cut anywhere, the area on the slope with the lengths of the hips and the ridge.
-  - L stairs (two flights and a quarter landing) and spiral stairs in the plan and the quantities: treads, risers, handrails, soffits, their footprint off the floor and the ceiling open above them. Sections and the stair detail draw U stairs only.
+  - L stairs (two flights and a quarter landing) and spiral stairs in the plan and the quantities: treads, risers, handrails, soffits, their footprint off the floor and the ceiling open above them. Straight and L stairs also in the structure (the well in the slab above, the waist slab designed, its concrete, formwork and bars), in sections along their flights and in `draw_stair_detail type: "straight"`; a spiral stair opens its well in the slab and is listed as steel or precast, by its maker.
+  - Roofs as planes: several pitched roofs that meet (an L or T house) are measured where each slope is the roof, with the valleys where they meet; a roof that runs into another has no overhang at that end; hip roofs take `pitch_end` (ends steeper or flatter than the long sides). The bill lists the ridges, hips and valleys in metres, and `draw_roof_plan` draws the eaves, ridges, hips, valleys and the falls with their pitch. Limit: an elevation draws each roof's outline in full (the lines of one roof seen through another are not hidden).
+  - Plumbing as a 3D network: the runs at the height of their system, the drops to the taps, the trap arms, the stacks and downpipes; the fittings (elbows, tees, crosses, reducers, end connectors) counted at its nodes by system and size instead of a lump sum. The electrical bill counts the junction boxes, conduit elbows and back boxes along the routes of the circuits.
+  - Company measurement rules: `rules` takes the path of a JSON rule set (`docs/rules-template.json`), and the extension setting *Measurement rules* makes it the default of every bill.
 - **Interior sets, details that came up on a real project:**
   - Furniture: `tv_cabinet` takes `tv: false` (the low cabinet alone), `sideboard` is a credenza of its own, and coffee and dining tables can be round (`shape: "round"` or `diameter`, chairs around a round dining table).
   - The legend and notes of the furniture, floor, wall and ceiling plans go beside the plan, past its walls, dimensions and grid bubbles, where the drawing is free (else below, left or above). `notes_at` places them by hand; the result gives their window.
@@ -199,7 +204,7 @@ Highlights:
   - The viewport is at a standard scale fitted automatically, placed above or beside the title block, wherever the view fits (a warning if a given scale would crop it). `export_pdf` plots layouts into one multi-page PDF (layouts on different paper sizes give one PDF per size, e.g. `set_A3.pdf`, `set_A1.pdf`) or a model-space window at a scale.
 - **Files** (`save_drawing`, `screenshot save_path`): DWG 2018/2013/2010/2007/2004/2000 and DXF; `copy=true` (the default for older versions and DXF) writes an export copy and leaves the open drawing as it is, otherwise Save As; PNG images of the drawing up to 4096 px.
 - **`run_lisp`**: when no tool fits, Claude runs AutoLISP (results come back as JSON) as one Undo group. The code never touches the disk, so AutoCAD's SECURELOAD does not ask about it.
-- **Every drawing edit is one Undo step** (`MCP_<TOOL>` in AutoCAD's Undo list). Changing the project data of the title blocks (`update_title_blocks`, or a sheet or cover that gives new project data) takes a few steps: the drawing properties, the attributes of each sheet, the regen that shows them and the fit to the cells.
+- **Every drawing edit is one Undo step** (`MCP_<TOOL>` in AutoCAD's Undo list). Changing the title blocks (`update_title_blocks`) is one step too: the drawing properties, the attributes of each sheet, the regen that shows them and the fit to the cells (with an earlier bridge, a few steps).
 - **AutoCAD commands**: `MCPSTATUS`, `MCPSTART`, `MCPSTOP`, `MCPPORT`, `MCPLOG`.
 
 ## How it works
@@ -208,7 +213,7 @@ Highlights:
 Claude Desktop
     |  MCP over stdio
     v
-autocad-mcp-1.5.1.mcpb        Node.js MCP server, runs on the Node built into Claude Desktop
+autocad-mcp-1.6.0.mcpb        Node.js MCP server, runs on the Node built into Claude Desktop
     |  one JSON request per command, TCP 127.0.0.1:9877 (localhost only)
     v
 ACAD MCP Bridge               .NET add-in inside AutoCAD (autoloader bundle), runs commands on AutoCAD's main thread
@@ -227,9 +232,9 @@ The bridge runs inside AutoCAD (not over COM from outside): every command runs o
 
 ## Install
 
-1. **Install the extension in Claude Desktop**: download `autocad-mcp-1.5.1.mcpb` and `AcadMcpBridge-1.5.1.bundle.zip` from the [latest release](https://github.com/2ez4gcx/autocad-mcp/releases/latest), then in *Settings > Extensions* drag and drop the `.mcpb` into the window (or *Advanced settings > Install Extension...*), click *Install*. The build is not code-signed, so Claude Desktop may warn about it. Versions 1.2.1-1.3.0 were named *Construction AutoCAD MCP*: if that extension is installed, remove it in *Settings > Extensions* so the tools are not listed twice.
-2. **Install the bridge in AutoCAD**: in a new chat ask Claude *"Install the ACAD MCP Bridge in AutoCAD"* (tool `install_autocad_bridge`). It copies `AcadMcpBridge.bundle` into `%APPDATA%\Autodesk\ApplicationPlugins`, which AutoCAD loads at startup. Manual install: unzip `AcadMcpBridge-1.5.1.bundle.zip` into that folder.
-3. **Restart AutoCAD.** The add-in is not digitally signed: when AutoCAD asks about `AcadMcpBridge-1.5.1-<hash>.dll`, choose **Always Load**. Each new bridge build is a new file, so AutoCAD asks again after an update. (To never be asked, you can add the bundle folder to *Options > Files > Trusted Locations*, if your IT policy allows it.) Type `MCPSTATUS` in AutoCAD: it should say `ACAD MCP Bridge v1.5.1: RUNNING on 127.0.0.1:9877`. Then ask Claude *"Ping AutoCAD"*.
+1. **Install the extension in Claude Desktop**: download `autocad-mcp-1.6.0.mcpb` and `AcadMcpBridge-1.6.0.bundle.zip` from the [latest release](https://github.com/2ez4gcx/autocad-mcp/releases/latest), then in *Settings > Extensions* drag and drop the `.mcpb` into the window (or *Advanced settings > Install Extension...*), click *Install*. The build is not code-signed, so Claude Desktop may warn about it. Versions 1.2.1-1.3.0 were named *Construction AutoCAD MCP*: if that extension is installed, remove it in *Settings > Extensions* so the tools are not listed twice.
+2. **Install the bridge in AutoCAD**: in a new chat ask Claude *"Install the ACAD MCP Bridge in AutoCAD"* (tool `install_autocad_bridge`). It copies `AcadMcpBridge.bundle` into `%APPDATA%\Autodesk\ApplicationPlugins`, which AutoCAD loads at startup. Manual install: unzip `AcadMcpBridge-1.6.0.bundle.zip` into that folder.
+3. **Restart AutoCAD.** The add-in is not digitally signed: when AutoCAD asks about `AcadMcpBridge-1.6.0-<hash>.dll`, choose **Always Load**. Each new bridge build is a new file, so AutoCAD asks again after an update. (To never be asked, you can add the bundle folder to *Options > Files > Trusted Locations*, if your IT policy allows it.) Type `MCPSTATUS` in AutoCAD: it should say `ACAD MCP Bridge v1.6.0: RUNNING on 127.0.0.1:9877`. Then ask Claude *"Ping AutoCAD"*.
 
 Options in *Settings > Extensions > AutoCAD MCP > Configure*: the bridge port (default 9877; if you change it, also type `MCPPORT` in AutoCAD) and the timeout per command (default 120 s).
 

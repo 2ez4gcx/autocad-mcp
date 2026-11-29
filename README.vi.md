@@ -14,11 +14,11 @@ AutoCAD MCP cho phép Claude làm việc trực tiếp trên bản vẽ đang m�
 
 Cách hoạt động giống [SketchUp MCP](https://github.com/2ez4gcx/sketchup-mcp): một extension cho Claude Desktop (`.mcpb`, chạy trên Node.js có sẵn trong Claude Desktop) và một add-in nhỏ chạy bên trong AutoCAD (**ACAD MCP Bridge**, add-in .NET). Không cần cài Python hay Node.js.
 
-Phiên bản: **1.5.1** - [tải tại Releases](https://github.com/2ez4gcx/autocad-mcp/releases/latest). Có trong [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.2ez4gcx/autocad-mcp) chính thức với tên `io.github.2ez4gcx/autocad-mcp`.
+Phiên bản: **1.6.0** - [tải tại Releases](https://github.com/2ez4gcx/autocad-mcp/releases/latest). Có trong [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.2ez4gcx/autocad-mcp) chính thức với tên `io.github.2ez4gcx/autocad-mcp`.
 
 ## Tính năng
 
-81 tool. Chiều dài theo đơn vị bản vẽ (mm với bản vẽ hệ mét), diện tích m², góc độ (ngược chiều kim đồng hồ từ trục +X).
+83 tool. Chiều dài theo đơn vị bản vẽ (mm với bản vẽ hệ mét), diện tích m², góc độ (ngược chiều kim đồng hồ từ trục +X).
 
 | Nhóm | Tool |
 |---|---|
@@ -112,6 +112,8 @@ Phiên bản: **1.5.1** - [tải tại Releases](https://github.com/2ez4gcx/auto
 - **Xác nhận giả định trước khi vẽ:** tool vẽ được gọi mà không có `confirmed: true` sẽ không vẽ nếu phải tự giả định giá trị mà yêu cầu không nêu (chiều dày tường, cao độ, mái, vật liệu hoàn thiện, kích thước...). Tool trả về danh sách đó để người dùng xác nhận hoặc sửa, sau đó mới gọi lại với `confirmed: true`. Vẽ lại một hình tại chỗ (`update: true`) giữ nguyên những gì đã xác nhận. Đặt `AUTOCAD_MCP_CONFIRM=0` để tắt khi chạy kịch bản tự động.
 - **Tường bao và tường ngăn:** tường không ghi chiều dày sẽ là 200 nếu là tường bao ngoài nhà, 100 nếu là tường ngăn giữa các phòng (tự nhận ra từ mặt bằng). Đổi bằng `wall_thickness` và `partition_thickness`.
 - **Thông tin dự án nhập một lần, hiện trên mọi tờ (FIELD):** tên công trình, địa điểm, hạng mục, chủ đầu tư, đơn vị tư vấn, số hợp đồng, giai đoạn và những người ký được lưu một lần trong thuộc tính bản vẽ (DWGPROPS, mục Custom). Khung tên và tờ bìa hiện chúng bằng field. Tờ nào không ghi thì tự lấy theo bản vẽ. `update_title_blocks` với `project: {...}` (hoặc sửa DWGPROPS trong AutoCAD) đổi một lần là mọi tờ cập nhật theo. Tỷ lệ (theo viewport) và số hiệu bản vẽ (theo tên layout) vốn đã là field. Mọi giá trị và nhãn đều được co vừa ô, kể cả sau khi đổi. `check_drawing` báo giá trị nào rộng hơn ô.
+- **Mặt bằng chỉ dẫn và ký hiệu chi tiết:** `draw_key_plan` vẽ mặt bằng định vị cửa (mọi cửa có ký hiệu, bảng ký hiệu cửa: loại, kích thước, số lượng) hoặc mặt bằng hướng nhìn (ký hiệu A B C D trong mỗi phòng); `draw_detail_callout` vẽ ký hiệu chỉ dẫn chi tiết, số tờ là field của layout đó: đổi tên tờ thì ký hiệu đổi theo. Danh mục bản vẽ cũng dùng field (số hiệu, tên bản vẽ, tỷ lệ theo layout và khung tên của từng tờ) và ghi số thứ tự tờ (3/12) vào khung tên có ô TỜ.
+- **Kích thước ở mọi mặt có cửa:** mặc định mặt bằng đo mặt dưới, mặt trái, và mặt trên, mặt phải khi tường bao ở đó có cửa.
 - **Bộ hồ sơ đã đủ chưa?** `check_drawing` có thêm mục `presentation` cho bản vẽ do công cụ này vẽ: trục định vị, chuỗi kích thước ở mọi mặt có cửa, kích thước trong phòng, tên phòng, ký hiệu cửa, cốt cao độ, hướng Bắc, mặt cắt và đường cắt trên mặt bằng, mặt đứng, bảng thống kê cửa, dàn trang và danh mục bản vẽ. Mỗi mục kèm cách sửa.
 - **Các bước kiểm tra độ chính xác có sẵn:**
   - `attach_image` căn tỉ lệ ảnh scan hoặc ảnh chụp theo nhiều kích thước in trên ảnh, báo từng kích thước lệch bao nhiêu và ảnh có bị méo không. `dimension_chains` kiểm tra tổng các kích thước lẻ có bằng kích thước tổng trước khi vẽ.
@@ -127,7 +129,10 @@ Phiên bản: **1.5.1** - [tải tại Releases](https://github.com/2ez4gcx/auto
 - **Thêm hình học:**
   - Tường cong: khai `bulges` cho tường (như polyline). Cung được dựng bằng các đoạn dây ngắn, lệch khỏi cung thật tối đa 5 mm, nên mặt đứng, diện tích phòng và khối lượng đều tính theo. Cửa trên tường cong nằm trên một đoạn thẳng riêng.
   - Mái hông (`type: "hip"`): mặt đứng từ mọi phía, mặt cắt ở vị trí bất kỳ, diện tích theo mặt dốc kèm chiều dài sống mái và nóc.
-  - Thang chữ L (hai vế và chiếu nghỉ vuông) và thang xoắn: có trên mặt bằng và trong khối lượng (mặt bậc, cổ bậc, tay vịn, đáy thang, trừ sàn ở chân thang, khoét trần phía trên). Mặt cắt và chi tiết thang hiện chỉ vẽ thang chữ U.
+  - Thang chữ L (hai vế và chiếu nghỉ vuông) và thang xoắn: có trên mặt bằng và trong khối lượng (mặt bậc, cổ bậc, tay vịn, đáy thang, trừ sàn ở chân thang, khoét trần phía trên). Thang thẳng và thang chữ L có cả trong kết cấu (lỗ sàn tầng trên, thiết kế bản thang, bê tông, ván khuôn, cốt thép), trong mặt cắt dọc vế thang và trong `draw_stair_detail type: "straight"`; thang xoắn được khoét lỗ sàn và ghi là kết cấu thép hoặc đúc sẵn theo nhà sản xuất.
+  - Mái theo mặt phẳng: nhiều mái dốc giao nhau (nhà chữ L, chữ T) được đo đúng phần mỗi mặt dốc lộ ra, có khe mái nơi hai mái gặp nhau; mái đâm vào mái khác thì đầu đó không có phần đua; mái hông nhận `pitch_end` (hai đầu dốc hơn hoặc thoải hơn hai cạnh dài). Bảng khối lượng ghi riêng nóc mái, sống mái và khe mái theo mét dài, và `draw_roof_plan` vẽ diềm mái, nóc, sống, khe mái cùng mũi tên dốc ghi độ dốc. Giới hạn: mặt đứng vẽ trọn đường bao của từng mái (nét của mái này nhìn xuyên qua mái kia chưa được ẩn).
+  - Cấp thoát nước theo mạng ống 3D: ống ngang ở cao độ của từng hệ, đoạn xuống vòi, xi phông, ống đứng, ống thoát mưa; phụ kiện (cút, tê, thập, côn thu, đầu nối) đếm theo từng nút, theo hệ và đường kính, thay cho dòng khoán. Bảng điện đếm hộp nối, cút ống luồn và đế âm theo tuyến của từng mạch.
+  - Quy tắc đo bóc của công ty: `rules` nhận đường dẫn file JSON (`docs/rules-template.json`), và tùy chọn *Measurement rules* của extension đặt nó làm mặc định cho mọi bảng khối lượng.
 - **Bộ nội thất, những điểm rút ra từ một dự án thật:**
   - Đồ nội thất: `tv_cabinet` nhận `tv: false` (chỉ tủ thấp, không có tivi). Có thêm loại `sideboard` (tủ credenza). Bàn trà, bàn ăn có thể tròn (`shape: "round"` hoặc `diameter`; bàn ăn tròn có ghế xếp quanh).
   - Chú thích và ghi chú của mặt bằng nội thất, sàn, tường, trần được đặt cạnh mặt bằng, ngoài tường, đường kích thước và bóng trục, ở chỗ bản vẽ còn trống (nếu không thì dưới, trái hoặc trên). `notes_at` để tự đặt; kết quả trả về vùng của khối này.
@@ -246,7 +251,7 @@ Phiên bản: **1.5.1** - [tải tại Releases](https://github.com/2ez4gcx/auto
   - Khung nhìn khóa ở tỷ lệ chuẩn tự chọn cho vừa, đặt phía trên hoặc bên trái khung tên, chỗ nào chứa vừa hình vẽ (cảnh báo nếu tỷ lệ đã chọn làm cắt mất hình). `export_pdf` in các layout ra một file PDF nhiều trang (layout khác khổ giấy thì mỗi khổ một file, ví dụ `bo_A3.pdf`, `bo_A1.pdf`), hoặc in một vùng model space theo tỷ lệ.
 - **Xuất file** (`save_drawing`, `screenshot save_path`): DWG 2018/2013/2010/2007/2004/2000 và DXF; `copy=true` (mặc định khi lưu bản cũ hoặc DXF) ghi một bản sao để gửi đi, bản vẽ đang mở giữ nguyên, ngược lại là Save As; ảnh PNG của bản vẽ tới 4096 px.
 - **`run_lisp`**: khi không có tool phù hợp, Claude chạy AutoLISP (kết quả trả về dạng JSON) trong một nhóm Undo. Code không ghi ra đĩa nên AutoCAD không hỏi bảo mật (SECURELOAD).
-- **Mỗi lần sửa bản vẽ là một bước Undo** (`MCP_<TÊN TOOL>` trong danh sách Undo của AutoCAD). Riêng việc đổi thông tin dự án trên khung tên (`update_title_blocks`, hoặc một tờ hay tờ bìa ghi thông tin dự án mới) gồm vài bước: thuộc tính bản vẽ, thuộc tính khung tên từng tờ, lệnh REGEN để hiện giá trị mới và bước co chữ vừa ô.
+- **Mỗi lần sửa bản vẽ là một bước Undo** (`MCP_<TÊN TOOL>` trong danh sách Undo của AutoCAD). Sửa khung tên (`update_title_blocks`) cũng là một bước: thuộc tính bản vẽ, thuộc tính khung tên từng tờ, lệnh REGEN để hiện giá trị mới và bước co chữ vừa ô (với bridge bản cũ hơn thì vài bước).
 - **Lệnh trong AutoCAD**: `MCPSTATUS`, `MCPSTART`, `MCPSTOP`, `MCPPORT`, `MCPLOG`.
 
 ## Cách hoạt động
@@ -255,7 +260,7 @@ Phiên bản: **1.5.1** - [tải tại Releases](https://github.com/2ez4gcx/auto
 Claude Desktop
     |  MCP qua stdio
     v
-autocad-mcp-1.5.1.mcpb        server MCP Node.js, chạy trên Node có sẵn trong Claude Desktop
+autocad-mcp-1.6.0.mcpb        server MCP Node.js, chạy trên Node có sẵn trong Claude Desktop
     |  mỗi lệnh một yêu cầu JSON, TCP 127.0.0.1:9877 (chỉ trong máy)
     v
 ACAD MCP Bridge               add-in .NET trong AutoCAD (bundle tự nạp), chạy lệnh trên luồng chính của AutoCAD
@@ -274,9 +279,9 @@ Bridge chạy bên trong AutoCAD (không điều khiển qua COM từ bên ngoà
 
 ## Cài đặt
 
-1. **Cài extension vào Claude Desktop**: tải `autocad-mcp-1.5.1.mcpb` và `AcadMcpBridge-1.5.1.bundle.zip` ở [bản phát hành mới nhất](https://github.com/2ez4gcx/autocad-mcp/releases/latest), rồi vào *Settings > Extensions*, kéo thả file `.mcpb` vào cửa sổ (hoặc *Advanced settings > Install Extension...*), bấm *Install*. Bản build chưa ký số nên Claude Desktop có thể cảnh báo. Các bản 1.2.1-1.3.0 mang tên *Construction AutoCAD MCP*: nếu extension đó đang cài, gỡ nó ở *Settings > Extensions* để tool không bị liệt kê hai lần.
-2. **Cài bridge vào AutoCAD**: trong một cuộc trò chuyện mới, nhờ Claude *"Cài ACAD MCP Bridge vào AutoCAD"* (tool `install_autocad_bridge`). Tool chép `AcadMcpBridge.bundle` vào `%APPDATA%\Autodesk\ApplicationPlugins`, AutoCAD tự nạp khi khởi động. Cài tay: giải nén `AcadMcpBridge-1.5.1.bundle.zip` vào thư mục đó.
-3. **Khởi động lại AutoCAD.** Add-in chưa được ký số: khi AutoCAD hỏi về `AcadMcpBridge-1.5.1-<hash>.dll`, chọn **Always Load**. Mỗi bản bridge mới là một file mới nên sau khi cập nhật AutoCAD sẽ hỏi lại một lần. (Muốn không bao giờ bị hỏi, có thể thêm thư mục bundle vào *Options > Files > Trusted Locations* nếu chính sách IT cho phép.) Gõ `MCPSTATUS` trong AutoCAD, phải thấy `ACAD MCP Bridge v1.5.1: RUNNING on 127.0.0.1:9877`. Sau đó nhờ Claude *"Ping AutoCAD"*.
+1. **Cài extension vào Claude Desktop**: tải `autocad-mcp-1.6.0.mcpb` và `AcadMcpBridge-1.6.0.bundle.zip` ở [bản phát hành mới nhất](https://github.com/2ez4gcx/autocad-mcp/releases/latest), rồi vào *Settings > Extensions*, kéo thả file `.mcpb` vào cửa sổ (hoặc *Advanced settings > Install Extension...*), bấm *Install*. Bản build chưa ký số nên Claude Desktop có thể cảnh báo. Các bản 1.2.1-1.3.0 mang tên *Construction AutoCAD MCP*: nếu extension đó đang cài, gỡ nó ở *Settings > Extensions* để tool không bị liệt kê hai lần.
+2. **Cài bridge vào AutoCAD**: trong một cuộc trò chuyện mới, nhờ Claude *"Cài ACAD MCP Bridge vào AutoCAD"* (tool `install_autocad_bridge`). Tool chép `AcadMcpBridge.bundle` vào `%APPDATA%\Autodesk\ApplicationPlugins`, AutoCAD tự nạp khi khởi động. Cài tay: giải nén `AcadMcpBridge-1.6.0.bundle.zip` vào thư mục đó.
+3. **Khởi động lại AutoCAD.** Add-in chưa được ký số: khi AutoCAD hỏi về `AcadMcpBridge-1.6.0-<hash>.dll`, chọn **Always Load**. Mỗi bản bridge mới là một file mới nên sau khi cập nhật AutoCAD sẽ hỏi lại một lần. (Muốn không bao giờ bị hỏi, có thể thêm thư mục bundle vào *Options > Files > Trusted Locations* nếu chính sách IT cho phép.) Gõ `MCPSTATUS` trong AutoCAD, phải thấy `ACAD MCP Bridge v1.6.0: RUNNING on 127.0.0.1:9877`. Sau đó nhờ Claude *"Ping AutoCAD"*.
 
 Tùy chọn ở *Settings > Extensions > AutoCAD MCP > Configure*: cổng bridge (mặc định 9877; nếu đổi thì gõ `MCPPORT` trong AutoCAD cho khớp) và thời gian chờ mỗi lệnh (mặc định 120 giây).
 

@@ -9,7 +9,7 @@
 // measured on the same model, with what they assume (working space, thickness) returned as assumed. For estimating:
 // the engineer and the quantity surveyor check them against the final drawings. Lengths in mm; quantities in m³, m²,
 // kg and tonnes.
-import { uStairGeom } from './plan.mjs';
+import { straightFlights, uStairGeom } from './plan.mjs';
 import { ruleSet } from './rules.mjs';
 import { dec, mS, runsOn, showExpr, solidModel } from './solids.mjs';
 import { floorTag, TEXT_STYLE, viewTitle } from './standards.mjs';
@@ -159,6 +159,13 @@ export function rebarGroups(R, lang = 'vi', { tie = { d: 6, spacing: 150 }, mode
       }
       const wl = g.b1 - g.b0;
       srows.push({ mark: `CT${k + 1}.5`, shape: `${T.stLand} Ø8a200`, d: 8, length: Math.round((wl + g.landing) / 2 + 200), n: Math.floor(wl / 200) + Math.floor(g.landing / 200) + 2, members: 1 });
+    }
+    // straight and L stairs: main bars along each flight (and the landing of an L), distribution bars across
+    let m = 0;
+    for (const x of straightFlights(f.spec.stairs, f.height)) {
+      const L = x.slope;
+      srows.push({ mark: `CT${k + 1}.S${++m}`, shape: `${x.landing ? T.stLand : T.stMain} ${strip(main)}`, d: main.d, length: Math.round(L + 2 * ANCHOR * main.d), n: Math.floor(x.w / main.s) + 1, members: 1 });
+      srows.push({ mark: `CT${k + 1}.S${++m}`, shape: `${T.stDist} ${strip(dist)}`, d: dist.d, length: Math.round(x.w - 2 * 15), n: Math.floor(L / dist.s) + 1, members: 1 });
     }
   });
   if (srows.length) groups.push({ title: T.stair, rows: srows });
@@ -478,7 +485,11 @@ export function quantities(R, groups, lang = 'vi', rules = null, model = null, o
     check('earth:balance', en ? 'Earthwork: backfill + soil carted away = excavation (m³)' : 'Đào đắp: đất đắp + đất thừa vận chuyển đi = đất đào (m³)', lineOf('backfill') + lineOf('surplus'), lineOf('excavation'), 1e-6);
   }
   return {
-    rows, steel: st, checks, notCounted: notCountedList(en), assumed: (M.assumed ?? []).map((a) => ({ ...a })),
+    rows, steel: st, checks,
+    // a spiral stair is steel or precast: the maker's drawing, not the concrete of this bill (its well is in the slab)
+    notCounted: [...notCountedList(en), ...((R.floors ?? []).some((f) => (f.spec?.stairs || []).some((x) => x?.type === 'spiral'))
+      ? [en ? { item: 'Spiral stairs', why: 'steel or precast, by the drawing of its maker (their wells are deducted from the slabs)' } : { item: 'Thang xoắn', why: 'kết cấu thép hoặc đúc sẵn, theo bản vẽ nhà sản xuất (lỗ sàn đã trừ)' }] : [])],
+    assumed: (M.assumed ?? []).map((a) => ({ ...a })),
     rules: { name: RS.name?.[lang] ?? RS.name?.vi ?? '', void: { ...RS.void }, junction: [...(RS.junction ?? [])], reveals: rev, decimals: D },
   };
 }

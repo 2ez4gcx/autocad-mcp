@@ -90,7 +90,8 @@ export function presentationCheck({ plan, views = [], layouts = [], lang = 'vi' 
     const roles = wallRoles(s);
     const xs = walls.flatMap((w) => w.segs.flatMap((g) => [g.a[0], g.b[0]])), ys = walls.flatMap((w) => w.segs.flatMap((g) => [g.a[1], g.b[1]]));
     const box = xs.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : null;
-    const dimSides = s.dimensions === false ? [] : Array.isArray(s.dimensions) ? s.dimensions : ['bottom', 'left'];
+    // by default draw_plan dimensions the bottom, the left and every other side whose outer walls have openings
+    const dimSides = s.dimensions === false ? [] : Array.isArray(s.dimensions) ? s.dimensions : ['bottom', 'left', 'top', 'right'];
     const needs = new Set();
     for (const o of s.openings || []) {
       // the segment as draw_plan finds it (by index or id; on a curved wall the chord nearest the opening)

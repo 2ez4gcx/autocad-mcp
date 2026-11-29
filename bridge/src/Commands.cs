@@ -27,6 +27,7 @@ namespace AcadMcp
             Reg("drawing_props", Mode.Write, DrawingProps);
             Reg("regen", Mode.CommandContext, Regen);
             Reg("fit_attributes", Mode.Write, FitAttributes);
+            Reg("title_update", Mode.CommandContext, TitleUpdate);
             Table["fit_attributes"].ModeFor = p => p.Bool("apply", true) ? Mode.Write : Mode.Read;
             Reg("list_layers", Mode.Read, ListLayers);
             Reg("list_blocks", Mode.Read, ListBlocks);
@@ -189,6 +190,55 @@ namespace AcadMcp
             // properties in at the end of this one
             var r = PropsOut(db);
             r["changed"] = changed;
+            return r;
+        }
+
+        /// <summary>
+        /// A change of the title blocks as one Undo step (UNDO BEGIN / END around it): the drawing properties (custom,
+        /// title...; written in a write lock of their own, which AutoCAD takes in when it ends), a REGENALL so the fields
+        /// show them, the attributes of title blocks (sets: [{handle, attributes: {TAG: value or field code}}]) and the
+        /// fit of the values to their cells (fit: {BLOCK NAME: {TAG: width}}). Returns what each part did.
+        /// </summary>
+        static object TitleUpdate(Ctx ctx, P p)
+        {
+            var r = new Dictionary<string, object>();
+            ctx.Ed.Command("_.UNDO", "_BEGIN");
+            try
+            {
+                bool props = p.Has("custom") || p.Has("title") || p.Has("subject") || p.Has("author") || p.Has("keywords") || p.Has("comments");
+                if (props)
+                {
+                    using (ctx.Doc.LockDocument(DocumentLockMode.Write, "MCP_TITLE_PROPS", "MCP_TITLE_PROPS", false))
+                        r["properties"] = DrawingProps(ctx, p);
+                }
+                var sets = p.List("sets");
+                if (sets != null && sets.Count > 0)
+                {
+                    int n = 0;
+                    foreach (var o in sets)
+                    {
+                        var sp = new P(o, "sets");
+                        var d = new Dictionary<string, object> { { "handles", new List<object> { sp.ReqStr("handle") } }, { "attributes", sp.Raw("attributes") } };
+                        SetProperties(ctx, new P(d));
+                        n++;
+                    }
+                    r["blocks_set"] = n;
+                }
+                // after the attributes: the fields that show them (the drawing list, callouts) follow
+                if (props || p.Bool("regen", false) || (sets != null && sets.Count > 0))
+                {
+                    ctx.Ed.Command("_.REGENALL");
+                    // the cells of tables (the drawing list) do not follow a regen: UPDATEFIELD on the tables
+                    var tables = ctx.Ed.SelectAll(new SelectionFilter(new[] { new TypedValue((int)DxfCode.Start, "ACAD_TABLE") }));
+                    if (tables.Status == PromptStatus.OK && tables.Value.Count > 0) ctx.Ed.Command("_.UPDATEFIELD", tables.Value, "");
+                }
+                if (p.Has("fit")) r["fit"] = FitAttributes(ctx, new P(new Dictionary<string, object> { { "blocks", p.Raw("fit") }, { "apply", true } }));
+            }
+            finally
+            {
+                ctx.Ed.Command("_.UNDO", "_END");
+            }
+            r["undo_steps"] = 1;
             return r;
         }
 
