@@ -52,6 +52,8 @@ import { LIGHT_BLOCKS } from './symbols.mjs';
 import { LUX_TASKS, lightingCalc, luxTable } from './lux.mjs';
 import { compareBills, otherBill, scaleCheck } from './imagecheck.mjs';
 import { parsePhotometry } from './photometry.mjs';
+import { arialWidth, openPdf, readPage } from './pdf.mjs';
+import { lineText, mixedMtext, pageToDrawing } from './pdfdraw.mjs';
 import { presentationCheck } from './presentation.mjs';
 import { calcSheetOf, defaultFixtures, legend as mepLegend, maskTexts, signOff, tablesCsv, wallBoxes } from './mep.mjs';
 import {
@@ -321,6 +323,11 @@ const server = new McpServer(
       '1. Units: drawing units (mm in a metric drawing: check drawing_info.units), areas m², angles degrees counter-clockwise from +X, Y up, points [x,y].',
       '2. Start with drawing_info (and list_layers). On a connection error call ping; if the bridge is missing call install_autocad_bridge.',
       '2b. Language: the drawings are Vietnamese by default (decimal comma, TCVN titles and codes). For a set in English call setup_layers with language "en" once (the session then draws in English) or pass language "en" to each tool: titles, notes, legends, tables, codes (DB-1/MDB boards, AC/WH circuits, CW/HW/SP/WP pipes, B2./GB. beams, F1 footings) and decimal points follow. Names the user gives (rooms, floors, sheet titles) are written as given: name the rooms in the language of the set (English names such as BEDROOM, KITCHEN, BATHROOM are recognised as well as Vietnamese ones).',
+      '3a. Drawing from a PDF: import_pdf (dry_run first: the scale, the views at other scales, the stroke text blocks), then ' +
+        'retype_pdf_text for the text the PDF drew as strokes, read on screenshots of the blocks. Never PDFIMPORT a PDF to redraw ' +
+        'it (it leaves dimensions as loose lines and SHX text as strokes), and never trace a PDF dimension or text as lines: ' +
+        'dimensions are DIMENSION entities in a dimension style, text is TEXT in a text style. A scanned PDF (import_pdf finds ' +
+        'no lines, only an image): ask for the page as an image (PNG/JPG) and follow 3.',
       '3. Drawing from an image or a 3D model: read every printed dimension first (view_image with grid/crop zooms in), pick the plot scale, ' +
         'setup_layers + setup_styles, attach_image as a faded underlay calibrated on two or more known dimensions (one horizontal, one vertical: scale_check says whether the image can be trusted; dimension_chains checks the arithmetic of what was read), draw_plan for walls/openings/columns/' +
         'grids/stairs/rooms/dimensions, draw_entities for the rest (furniture, fixtures, hatches, notes, elevations), then screenshot and compare ' +
@@ -2141,6 +2148,240 @@ server.registerTool('attach_image', {
   return text({ ...r, ...(chk.report ? { scale_check: chk.report } : {}), ...(chk.chains ? { dimension_chains: chk.chains } : {}), ...(chk.warnings.length ? { warnings: [...(r.warnings || []), ...chk.warnings] } : {}) });
 });
 
+// ---------------------------------------------------------------- PDF drawings
+// A PDF read once per file version; the stroke text blocks of the last import of each drawing, to be typed again
+const pdfCache = { key: null, doc: null };
+const pdfBlocks = new Map();
+
+async function pdfDoc(file) {
+  const st = await fs.stat(file);
+  const key = `${file}|${st.size}|${st.mtimeMs}`;
+  if (pdfCache.key !== key) {
+    pdfCache.doc = openPdf(await fs.readFile(file));
+    pdfCache.key = key;
+  }
+  return pdfCache.doc;
+}
+
+/** The key of the drawing open in AutoCAD (its path, else its name). */
+async function drawingKey(send) {
+  const info = await send('ping', {});
+  return info.path ?? info.drawing ?? 'drawing';
+}
+
+server.registerTool('import_pdf', {
+  description:
+    'Draw a page of a PDF drawing again in AutoCAD, at its real size, with real dimensions and real text (not PDFIMPORT, ' +
+    'which leaves dimensions as loose lines and SHX text as strokes: never use PDFIMPORT or run_lisp for a PDF to be ' +
+    'redrawn). Lines, polylines, circles and fills on the layers of the PDF (the layers of the plotted drawing; layers: ' +
+    '"standard" puts them on PDF-GEOMETRY), colour and line weight as plotted; every dimension line with its arrows or ' +
+    'ticks and extension lines becomes a DIMENSION showing the value printed on it (a dimension style made from the ' +
+    'page: its arrows, their size, the text height); every text of the PDF becomes TEXT in MCP-ARIAL, or MCP-SIMSUN ' +
+    'for Chinese, Vietnamese of the VNI/TCVN3 fonts in Unicode. Text the plot drew as strokes or outlines (SHX fonts) ' +
+    'is found as blocks on the text layers (names with TEXT, GHI CHU, NOTE, DIM...; text_layers to name them): each ' +
+    'block is drawn as it is, labelled #id on X-PDF-READ (not plotted) and listed with its window: screenshot the ' +
+    'windows (several blocks in one), read them and call retype_pdf_text.\n' +
+    'Scale: from the dimensions whose printed value is real text (most common value/length ratio), else the scale the ' +
+    'PDF records, else paper mm; give scale (1:scale) when the user knows it. A sheet with views at several scales: ' +
+    'dry_run lists the scales the dimensions give with the paper box of each (dimension_scales) and the titles with ' +
+    'their place: import each view with its region [x0, y0, x1, y1] (paper mm from the bottom-left corner of the page) ' +
+    'and its scale, at its own place (at). Dimensions whose printed value is more than 1 % off their length are listed ' +
+    '(mismatched: a view at another scale, or drawn out of scale) and keep the printed value.',
+  inputSchema: {
+    path: Str.describe('The PDF file'),
+    page: opt(z.number().int().min(1)).describe('Page number (default 1)'),
+    scale: opt(z.number().positive()).describe('1:scale of the page or region (100 for 1:100); default from the dimensions'),
+    region: opt(jsonish(z.array(z.number()).length(4))).describe('[x0, y0, x1, y1] paper mm from the bottom-left corner of the page: one view of the sheet'),
+    at: opt(Point).describe('Where the bottom-left corner of the page (or region) goes, default [0, 0]'),
+    layers: z.enum(['pdf', 'standard']).default('pdf'),
+    text_layers: opt(jsonish(z.array(Str))).describe('PDF layers whose small shapes are text drawn as strokes (default: by name)'),
+    dimensions: z.boolean().default(true).describe('false: dimension lines stay lines'),
+    stroke_text: z.boolean().default(true).describe('false: no stroke text blocks are looked for'),
+    dry_run: z.boolean().default(false),
+    language: opt(Lang),
+  },
+  annotations: EDIT,
+}, async (args) => {
+  const file = path.resolve(args.path);
+  let doc;
+  try {
+    doc = await pdfDoc(file);
+  } catch (e) {
+    return text({ error: `cannot read the PDF: ${e.message}` });
+  }
+  const pages = doc.pages().length;
+  const pageNo = args.page ?? 1;
+  if (pageNo > pages) return text({ error: `the PDF has ${pages} page${pages > 1 ? 's' : ''}` });
+  let r;
+  try {
+    r = pageToDrawing(readPage(doc, pageNo - 1), {
+      scale: args.scale ?? undefined, region: args.region ?? undefined, at: args.at ?? undefined, layers: args.layers,
+      textLayers: args.text_layers ?? undefined, dimensions: args.dimensions, strokeText: args.stroke_text,
+      styles: { latin: TEXT_STYLE, cjk: 'MCP-SIMSUN' }, width: arialWidth,
+    });
+  } catch (e) {
+    return text({ error: `cannot read page ${pageNo}: ${e.message}` });
+  }
+  const scaleLabel = typeof r.scale.scale === 'number' ? `1:${r.scale.scale}` : String(r.scale.scale);
+  const warnings = [];
+  const scales = r.dimensionScales.filter((s) => typeof s.scale === 'number');
+  const several = !args.scale && !args.region && (scales.length > 1 || (r.scale.pdf && r.scale.source === 'dimensions' && r.scale.pdf !== r.scale.scale));
+  if (several) {
+    warnings.push(`the views of this sheet are at several scales (dimensions: ${scales.map((s) => `1:${s.scale} x${s.count}`).join(', ')}${r.scale.pdf ? `; the PDF records 1:${r.scale.pdf}` : ''}): import each view with its region and scale`);
+  }
+  if (r.unreadable.length) warnings.push(`${r.unreadable.length} text(s) of the PDF have no readable characters (a font with no map): read them on the screenshot and add them with draw_entities`);
+  if (!r.texts.length && !r.blocks.length && r.entities.length > 0) warnings.push('no text found: a scanned or outlined PDF? check the screenshot');
+  if (!r.entities.length && !r.texts.length) warnings.push('the page has no lines or text (a scanned PDF: an image only): ask for the page as an image (PNG/JPG) and use attach_image');
+  const assumed = [];
+  if (!args.scale) assumed.push({ item: 'scale', value: scaleLabel, note: r.scale.source === 'dimensions' ? `from ${r.scale.from_dimensions.agree} of ${r.scale.from_dimensions.of} printed dimensions` : r.scale.source === 'pdf' ? 'the scale the PDF records' : 'none found: 1:1 paper mm' });
+  if (!args.page && pages > 1) assumed.push({ item: 'page', value: 1, note: `the PDF has ${pages} pages` });
+  if (several) assumed.push({ item: 'region', value: 'the whole page', note: 'views at several scales: one region per view' });
+  const counts = { entities: r.entities.length, dimensions: r.dims.length, texts: r.texts.length, stroke_text_blocks: r.blocks.length };
+  const summary = {
+    page: pageNo, pages, page_mm: r.page_mm, scale: { scale: scaleLabel, source: r.scale.source, from_dimensions: r.scale.from_dimensions, pdf: r.scale.pdf ? `1:${r.scale.pdf}` : null },
+    dimension_scales: r.dimensionScales.map((s) => ({ ...s, scale: typeof s.scale === 'number' ? `1:${s.scale}` : s.scale })),
+    counts, mismatched: r.mismatched.length ? r.mismatched.map((m) => ({ ...m, at: m.at.map(Math.round) })) : undefined,
+  };
+  if (args.dry_run) {
+    return text({
+      dry_run: true, ...summary, dim_style: r.dimStyle, titles: r.titles.slice(0, 15), layers: r.layers,
+      stroke_text_blocks: r.blocks.length ? { count: r.blocks.length, layers: [...new Set(r.blocks.map((b) => b.layer))] } : undefined,
+      unreadable: r.unreadable.length ? r.unreadable : undefined, assumed, warnings: warnings.length ? warnings : undefined,
+    });
+  }
+  return exclusive(async () => {
+    // the text styles and the dimension style of the page (made if missing; the current ones are kept)
+    const sc = typeof r.scale.scale === 'number' ? r.scale.scale : Math.round(r.scale.factor / (25.4 / 72));
+    // a dimension style of its own per scale, arrows and text height: another page never changes it
+    const ds = r.dimStyle;
+    const dimName = ds ? `${dimStyleName(sc)}-PDF-${ds.arrow}-${ds.arrow_size}-${ds.text_height}`.replace(/[^A-Za-z0-9_.-]/g, '_') : undefined;
+    await sendNow('setup_styles', { text_style: { name: 'MCP-SIMSUN', font: 'SimSun', set_current: false } });
+    await sendNow('setup_styles', {
+      text_style: { name: TEXT_STYLE, font: 'Arial', set_current: false },
+      ...(ds ? { dim_style: { name: dimName, scale: sc, text_height: ds.text_height, arrow: ds.arrow, arrow_size: ds.arrow_size, set_current: false } } : {}),
+    });
+    // the ids of the blocks go on from an earlier import into this drawing
+    const key = await drawingKey(sendNow);
+    const recs = pdfBlocks.get(key) ?? new Map();
+    const id0 = recs.size ? Math.max(...recs.keys()) : 0;
+    const ids = r.blocks.map((b, i) => id0 + i + 1);
+    const labels = r.blocks.map((b, i) => ({ type: 'text', at: [b.window[0], b.window[3] + b.height * 0.3], text: `#${ids[i]}`, height: Math.max(b.height, 1) * 0.8, style: TEXT_STYLE, layer: 'X-PDF-READ', color: 1 }));
+    const dims = r.dims.map((d) => (dimName ? { ...d, style: dimName } : d));
+    const blockEnts = r.blocks.flatMap((b) => b.entities);
+    const all = [...r.entities, ...dims, ...r.texts, ...blockEnts, ...labels];
+    if (!all.length) return text({ ...summary, drawn: 0, assumed, warnings: [...warnings, 'nothing to draw in this page or region'] });
+    const out = await sendNow('draw_entities', { entities: all, layer_styles: { ...layerStyles(args.language ?? language), 'X-PDF-READ': { color: 1, plot: false, description: 'import_pdf: the stroke text blocks to type again (not plotted)' } } });
+    const handles = (out.results || []).map((x) => x.handle ?? x.handles?.[0]);
+    // the handles of each block's shapes and of its label
+    const first = r.entities.length + dims.length + r.texts.length;
+    let o = first;
+    r.blocks.forEach((b, i) => {
+      const hs = handles.slice(o, o + b.entities.length).filter(Boolean);
+      o += b.entities.length;
+      recs.set(ids[i], { window: b.window, rows: b.rows, height: b.height, rotation: b.rotation, layer: b.layer, handles: hs, label: handles[first + blockEnts.length + i] });
+    });
+    pdfBlocks.set(key, recs);
+    // windows as screenshot takes them: [[x0, y0], [x1, y1]]
+    const blocksOut = r.blocks.map((b, i) => ({ id: ids[i], window: [[Math.floor(b.window[0]), Math.floor(b.window[1])], [Math.ceil(b.window[2]), Math.ceil(b.window[3])]], height: b.height, rotation: b.rotation || undefined, layer: b.layer }));
+    return text({
+      ...summary, drawn: out.count, bounds: out.bounds, dim_style: dimName, assumed: assumed.length ? assumed : undefined,
+      stroke_text_blocks: blocksOut.length ? blocksOut : undefined,
+      next: blocksOut.length ? 'Screenshot the windows of the stroke text blocks (the #id labels show which is which; several in one window), read them and call retype_pdf_text with the text of each (\\n between lines).' : undefined,
+      unreadable: r.unreadable.length ? r.unreadable : undefined, warnings: warnings.length ? warnings : undefined,
+    });
+  });
+});
+
+server.registerTool('retype_pdf_text', {
+  description:
+    'Type again the text the PDF drew as strokes (the stroke text blocks import_pdf listed, read on a screenshot): ' +
+    'each block becomes TEXT (one per line of strokes, \\n between lines; MTEXT when the lines do not match) in ' +
+    'MCP-ARIAL (MCP-SIMSUN for Chinese), on the block\'s layer, at its place, height and length, then its shapes and ' +
+    'its #id label are deleted. A block undone or changed since import_pdf is left as it is (stale). Leave ' +
+    'out the blocks that are not text (a hatch, a symbol), or give keep: true to keep their shapes and only remove the ' +
+    'label.',
+  inputSchema: {
+    items: jsonish(z.array(z.object({
+      id: z.number().int(), text: opt(Str), height: opt(z.number().positive()), rotation: opt(z.number()),
+      keep: z.boolean().default(false).describe('not text: keep the shapes, remove the label'),
+    }))),
+  },
+  annotations: EDIT,
+}, ({ items }) => exclusive(async () => {
+  const recs = pdfBlocks.get(await drawingKey(sendNow));
+  if (!recs) return text({ error: 'no stroke text blocks of an import_pdf of this drawing in this session: import the page again' });
+  // the blocks still as import_pdf drew them: the label reads #id and the shapes are there (not undone or deleted)
+  const alive = async (b, id) => {
+    try {
+      const q = await sendNow('query_entities', { handles: [b.label], limit: 1 });
+      if (q.entities?.[0]?.text !== `#${id}`) return false;
+      if (b.handles.length) await sendNow('query_entities', { handles: b.handles, limit: 1 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const del = [], ents = [], missing = [], stale = [], already = [], empty = [], done = [];
+  const styles = { latin: TEXT_STYLE, cjk: 'MCP-SIMSUN' };
+  for (const it of items) {
+    const b = recs.get(it.id);
+    if (!b) {
+      missing.push(it.id);
+      continue;
+    }
+    // a block typed already, or undone or changed since (an Undo of the typing brings it back)
+    if (!(await alive(b, it.id))) {
+      (b.done ? already : stale).push(it.id);
+      continue;
+    }
+    if (it.keep) {
+      del.push(b.label);
+      done.push(it.id);
+      continue;
+    }
+    const s = (it.text ?? '').replace(/\r/g, '').trim();
+    if (!s) {
+      // no text and not kept: the block stays as it is, to be typed later
+      empty.push(it.id);
+      continue;
+    }
+    const lines = s.split('\n').map((l) => l.trim()).filter(Boolean);
+    const rot = it.rotation ?? b.rotation ?? 0;
+    if (lines.length === b.rows.length) {
+      // each line on its line of strokes: its height, baseline and length
+      lines.forEach((l, i) => ents.push({ ...lineText(l, b.rows[i], { rotation: rot, styles, width: arialWidth, height: it.height }), layer: b.layer }));
+    } else if (rot) {
+      // MTEXT is not turned: a turned block becomes one TEXT along it
+      ents.push({ ...lineText(lines.join(' '), b.window, { rotation: rot, styles, width: arialWidth, height: it.height }), layer: b.layer });
+    } else {
+      // lines that do not match the lines of strokes: MTEXT at the top of the block, Chinese in SimSun
+      const [x0, , , y1] = b.window;
+      ents.push({ type: 'mtext', at: [x0, y1], text: mixedMtext(lines.join('\n')), height: it.height ?? b.height, align: 'top_left', style: TEXT_STYLE, layer: b.layer });
+    }
+    del.push(b.label, ...b.handles);
+    done.push(it.id);
+  }
+  const r = {};
+  if (ents.length && (await bridgeAtLeast(sendNow, '1.7.0'))) {
+    // the text drawn and the strokes erased in one transaction: one Undo step, nothing erased if the text fails
+    const out = await sendNow('draw_entities', { entities: ents, erase: del });
+    r.texts = out.count;
+    r.deleted = out.erased ?? 0;
+  } else {
+    // an older bridge: the new text first (if it cannot be drawn the strokes stay), then the strokes (two Undo steps)
+    if (ents.length) r.texts = (await sendNow('draw_entities', { entities: ents })).count;
+    if (del.length) r.deleted = (await sendNow('delete_entities', { handles: del })).deleted ?? del.length;
+  }
+  for (const id of done) recs.get(id).done = true;
+  const left = [...recs].filter(([, b]) => !b.done).map(([id]) => id);
+  return text({
+    ...r, left: left.length ? left : undefined, unknown_ids: missing.length ? missing : undefined,
+    already_typed: already.length ? already : undefined,
+    stale: stale.length ? { ids: stale, note: 'undone or changed since import_pdf: import the page again to type them' } : undefined,
+    not_typed: empty.length ? { ids: empty, note: 'no text given: the blocks stay; give their text, or keep: true' } : undefined,
+  });
+}));
+
 /** A LISP string literal (paths with forward slashes). */
 const lispStr = (s) => `"${String(s).replace(/\\/g, '/').replace(/"/g, '\\"')}"`;
 
@@ -2240,7 +2481,7 @@ async function titleUpdate(send, { custom = null, sets = [], regen = false }) {
   return r;
 }
 
-/** Whether the bridge in AutoCAD is at least this version (the field placeholders of layouts need 1.6.0). */
+/** Whether the bridge in AutoCAD is at least this version (the field placeholders of layouts need 1.6.0, erase in draw_entities 1.7.0). */
 async function bridgeAtLeast(send, want) {
   try {
     const v = String((await send('ping', {})).bridge ?? '0').split('.').map(Number), w = want.split('.').map(Number);

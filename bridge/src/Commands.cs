@@ -614,9 +614,23 @@ namespace AcadMcp
                 P view = p.Obj("view");
                 var viewOut = Views.Begin(db, tr, space, dr, view);
                 var results = dr.DrawAll(specs, "entities");
+                // entities the new ones replace (erase: handles), erased in the same transaction: one Undo step, and
+                // nothing is erased when a spec fails
+                int erased = 0;
+                foreach (ObjectId id in U.Ids(db, p, "erase", false))
+                {
+                    var o = tr.GetObject(id, OpenMode.ForRead) as Entity;
+                    if (o == null) throw new McpError(id.Handle + " is not a drawing entity");
+                    var lay = (LayerTableRecord)tr.GetObject(o.LayerId, OpenMode.ForRead);
+                    if (lay.IsLocked) throw new McpError(id.Handle + " is on locked layer '" + lay.Name + "'");
+                    o.UpgradeOpen();
+                    o.Erase();
+                    erased++;
+                }
                 Views.End(db, tr, view);
                 tr.Commit();
                 var r = new Dictionary<string, object> { { "count", dr.Count }, { "results", results }, { "bounds", U.BoundsOut(dr.Bounds) } };
+                if (erased > 0) r["erased"] = erased;
                 if (viewOut != null) r["view"] = viewOut;
                 if (dr.CreatedLayers.Count > 0) r["created_layers"] = dr.CreatedLayers;
                 return r;

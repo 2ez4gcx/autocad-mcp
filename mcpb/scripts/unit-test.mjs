@@ -1005,6 +1005,243 @@ test('audit of 1.6.0: roofs in pieces, steps on a floor, the stair soffit, view 
   assert.ok(presentationCheck({ plan: Lh, views: [{ tool: 'draw_plan' }], layouts: [] }).items.some((i) => i.code === 'dimsRecessed'));
 });
 
+// a PDF drawing made here: objects numbered from 1; compressed puts the small objects in an object stream and the
+// cross-references in a stream (as PDF 1.5 writers do)
+async function makePdf(objs, { compressed = false } = {}) {
+  const { zlibSync } = await import('fflate');
+  const enc = (s) => Uint8Array.from([...s].map((c) => c.charCodeAt(0) & 255));
+  const parts = [];
+  let size = 0;
+  const push = (b) => {
+    parts.push(b);
+    size += b.length;
+  };
+  push(enc('%PDF-1.6\n%\xE2\xE3\xCF\xD3\n'));
+  const offs = new Map(), inStm = new Map();
+  const n = objs.length;
+  const body = (o) => (typeof o === 'string' ? enc(o) : (() => {
+    const data = zlibSync(o.data);
+    return Uint8Array.from([...enc(`<< ${o.dict} /Length ${data.length} /Filter /FlateDecode >>\nstream\n`), ...data, ...enc('\nendstream')]);
+  })());
+  const small = compressed ? objs.map((o, i) => (typeof o === 'string' ? i + 1 : 0)).filter(Boolean) : [];
+  objs.forEach((o, i) => {
+    if (small.includes(i + 1)) return;
+    offs.set(i + 1, size);
+    push(enc(`${i + 1} 0 obj\n`));
+    push(body(o));
+    push(enc('\nendobj\n'));
+  });
+  let root = 1, total = n;
+  if (compressed) {
+    // the object stream, then the xref stream
+    let head = '', data = '';
+    small.forEach((num, k) => {
+      head += `${num} ${data.length} `;
+      data += objs[num - 1] + '\n';
+      inStm.set(num, k);
+    });
+    const stmNum = n + 1;
+    offs.set(stmNum, size);
+    push(enc(`${stmNum} 0 obj\n`));
+    push(body({ dict: `/Type /ObjStm /N ${small.length} /First ${head.length}`, data: enc(head + data) }));
+    push(enc('\nendobj\n'));
+    const xrefNum = n + 2;
+    total = xrefNum + 1;
+    const rows = [];
+    for (let i = 0; i < total; i++) {
+      if (inStm.has(i)) rows.push([2, (stmNum >> 16) & 255, (stmNum >> 8) & 255, stmNum & 255]);
+      else if (offs.has(i)) rows.push([1, (offs.get(i) >> 16) & 255, (offs.get(i) >> 8) & 255, offs.get(i) & 255]);
+      else if (i === xrefNum) rows.push([1, (size >> 16) & 255, (size >> 8) & 255, size & 255]);
+      else rows.push([0, 0, 0, 0]);
+    }
+    const xoff = size;
+    push(enc(`${xrefNum} 0 obj\n`));
+    push(body({ dict: `/Type /XRef /Size ${total} /W [1 3 0] /Root ${root} 0 R`, data: Uint8Array.from(rows.flat()) }));
+    push(enc(`\nendobj\nstartxref\n${xoff}\n%%EOF\n`));
+  } else {
+    const xoff = size;
+    let x = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= total; i++) x += `${String(offs.get(i)).padStart(10, '0')} 00000 n \n`;
+    push(enc(`${x}trailer\n<< /Size ${total + 1} /Root ${root} 0 R >>\nstartxref\n${xoff}\n%%EOF\n`));
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (const b of parts) {
+    out.set(b, o);
+    o += b.length;
+  }
+  return out;
+}
+
+test('PDF drawings: pages, layers, text in legacy fonts, dimensions as dimensions, the scale, text drawn as strokes', async () => {
+  const { openPdf, readPage, arialWidth, fontEncoding } = await import('../src/pdf.mjs');
+  const { pageToDrawing, dimValue, lineText, mixedMtext, rowsOf, roundScale } = await import('../src/pdfdraw.mjs');
+  const { VNI } = await import('../src/vnfont.mjs');
+  // "Mặt bằng tầng 1" typed for a VNI font: the bytes the PDF holds
+  const inv = new Map(Object.entries(VNI).map(([k, v]) => [v, k]));
+  const vni = [...'Mặt bằng tầng 1'].map((c) => inv.get(c) ?? c).join('');
+  const k = 100 * 25.4 / 72; // 1:100, drawing mm per point
+  const L1 = 3600 / k, L2 = 4200 / k, L3 = 4270 / k;
+  const x0 = 100, x1 = x0 + L1, x2 = x1 + L2;
+  const arrow = (tip, dir) => `${tip[0] + dir * 2.2} ${tip[1] - 0.4} m ${tip[0] + dir * 2.2} ${tip[1] + 0.4} l ${tip[0]} ${tip[1]} l h f\n`;
+  const content = [
+    // the walls (no layer), a circle of four arcs
+    '0.5 w 100 100 221.11 50 re S\n',
+    '420 300 m 420 311.05 411.05 320 400 320 c 388.95 320 380 311.05 380 300 c 380 288.95 388.95 280 400 280 c 411.05 280 420 288.95 420 300 c S\n',
+    // a chain of two dimensions with arrows on layer DIM, the values as text
+    '/OC /oc1 BDC 0.2 w\n',
+    `${x0} 200 m ${x0} 262 l S ${x1} 200 m ${x1} 262 l S ${x2} 200 m ${x2} 262 l S\n`,
+    `${x0 + 2.2} 260 m ${x1 - 2.2} 260 l S ${x1 + 2.2} 260 m ${x2 - 2.2} 260 l S\n`,
+    arrow([x0, 260], 1), arrow([x1, 260], -1), arrow([x1, 260], 1), arrow([x2, 260], -1),
+    `BT /F1 6 Tf ${(x0 + x1) / 2 - 6} 261.2 Td (3600) Tj ET BT /F1 6 Tf ${(x1 + x2) / 2 - 6} 261.2 Td (4200) Tj ET\n`,
+    // a dimension with ticks and no value as text (an SHX value): on a dimension layer with its extension lines
+    `${x0} 120 m ${x0} 152 l S ${x0 + L3} 120 m ${x0 + L3} 152 l S ${x0 - 1} 150 m ${x0 + L3 + 1} 150 l S\n`,
+    `${x0 - 1.1} 148.9 m ${x0 + 1.1} 151.1 l S ${x0 + L3 - 1.1} 148.9 m ${x0 + L3 + 1.1} 151.1 l S\n`,
+    'EMC\n',
+    // a note in a VNI font, a title in Helvetica
+    `BT /F2 10 Tf 1 0 0 1 300 500 Tm (${vni.replace(/[()\\]/g, (c) => '\\' + c)}) Tj ET\n`,
+    'BT /F1 12 Tf 300 470 Td [(MAT) -250 (CAT)] TJ ET\n',
+    // text drawn as strokes on layer GHI CHU: two lines, a tone mark over the first
+    '/OC /oc2 BDC 0.2 w\n',
+    ...[0, 4, 8, 12].map((d) => `${500 + d} 400 m ${500 + d} 405 l ${502 + d} 405 l S\n`),
+    '504 407 m 506 408.2 l S\n',
+    ...[0, 4, 8].map((d) => `${500 + d} 393 m ${502 + d} 398 l S\n`),
+    'EMC\n',
+  ].join('');
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /Order [5 0 R 6 0 R] >> >> >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 7 0 R /F2 8 0 R >> /Properties << /oc1 5 0 R /oc2 6 0 R >> >> /Contents 4 0 R /VP [<< /Type /Viewport /BBox [0 0 842 595] /Measure << /Type /Measure /Subtype /RL /X [<< /C 352.78 >>] >> >>] >>',
+    { dict: '', data: Uint8Array.from([...content].map((c) => c.charCodeAt(0) & 255)) },
+    '<< /Type /OCG /Name (DIM) >>',
+    '<< /Type /OCG /Name (GHI CHU) >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    '<< /Type /Font /Subtype /TrueType /BaseFont /VNI-Times /Encoding /WinAnsiEncoding >>',
+  ];
+  for (const compressed of [false, true]) {
+    const doc = openPdf(await makePdf(objs, { compressed }));
+    assert.equal(doc.pages().length, 1);
+    assert.deepEqual(doc.layers(), ['DIM', 'GHI CHU']);
+    const page = readPage(doc, 0);
+    assert.deepEqual(page.size, [842, 595]);
+    assert.ok(page.texts.some((t) => t.text === 'Mặt bằng tầng 1' && t.legacy === 'vni'), JSON.stringify(page.texts.map((t) => t.text)));
+    assert.ok(page.texts.some((t) => t.text === '3600' && t.layer === 'DIM'));
+    assert.ok(page.paths.some((p) => p.subs.some((s) => s.circle && near(s.circle.radius, 20, 0.05))));
+    assert.equal(page.viewports[0].factor, 352.78);
+    const r = pageToDrawing(page, { styles: { latin: 'MCP-ARIAL', cjk: 'MCP-SIMSUN' } });
+    // the scale from the two printed values (the PDF's own record says 1:1000)
+    assert.equal(r.scale.source, 'dimensions');
+    assert.equal(r.scale.scale, 100);
+    assert.equal(r.scale.pdf, 1000);
+    // three dimensions: the two of the chain measure what they print, the one with ticks measures its length
+    assert.equal(r.dims.length, 3, JSON.stringify(r.dims));
+    const lenOf = (d) => Math.round(Math.hypot(d.to[0] - d.from[0], d.to[1] - d.from[1]));
+    assert.deepEqual(r.dims.map(lenOf).sort(), [3600, 4200, 4270].sort());
+    assert.ok(r.dims.every((d) => d.kind === 'linear' && d.direction === 'horizontal' && d.layer === 'DIM' && d.text === undefined));
+    assert.equal(r.mismatched.length, 0);
+    assert.equal(r.dimStyle.arrow, 'closed');
+    // the printed values are not drawn again as text; the note and the title are, the title joined across its pieces
+    assert.ok(!r.texts.some((t) => t.text === '3600'));
+    assert.ok(r.texts.some((t) => t.text === 'Mặt bằng tầng 1' && t.layer === 'A-ANNO-TEXT' && t.style === 'MCP-ARIAL'));
+    assert.ok(r.texts.some((t) => t.text === 'MAT CAT'), JSON.stringify(r.texts.map((t) => t.text)));
+    // the dimension lines, arrows and extension lines are gone from the lines; the walls and the circle stay
+    assert.ok(r.entities.some((e) => e.type === 'circle' && near(e.radius, 20 * k, 2)));
+    assert.ok(r.entities.some((e) => e.type === 'polyline' && e.closed && near(Math.abs(e.points[1][0] - e.points[0][0]), 221.11 * k, 1)));
+    assert.ok(!r.entities.some((e) => e.layer === 'DIM'), JSON.stringify(r.entities.filter((e) => e.layer === 'DIM')));
+    // the strokes on GHI CHU: one block of two lines (the tone mark joins the first)
+    assert.equal(r.blocks.length, 1, JSON.stringify(r.blocks.map(({ entities, ...b }) => b)));
+    assert.equal(r.blocks[0].rows.length, 2);
+    assert.equal(r.blocks[0].layer, 'GHI CHU');
+  }
+  // a given scale; a region of the page from its corner
+  const doc = openPdf(await makePdf(objs));
+  const part = pageToDrawing(readPage(doc, 0), { scale: 50, region: [30, 60, 120, 110], at: [1000, 0] });
+  assert.equal(part.scale.source, 'given');
+  // only the chain is in the region; at 1:50 it is drawn half size and its printed values are listed as not matching
+  assert.equal(part.dims.length, 2, JSON.stringify(part.dims));
+  assert.ok(part.dims.every((d) => d.from[0] >= 1000 && d.text), JSON.stringify(part.dims));
+  assert.deepEqual(part.mismatched.map((m) => [m.printed, m.measured]), [['3600', 1800], ['4200', 2100]]);
+  assert.ok(!part.entities.some((e) => e.type === 'circle'));
+  // the values of dimensions, scales, the fonts of the legacy encodings
+  assert.deepEqual(['3600', '3.600', '1,200', '~450', '12.5', 'R500', 'L=400', ''].map(dimValue), [3600, 3600, 1200, 450, 12.5, null, null, null]);
+  assert.equal(roundScale(35.2), 100);
+  assert.equal(roundScale(36.8), 104.31);
+  assert.deepEqual(['VNI-Times', 'ABCDEF+VNI-Helve-Condense', '.VnTime', 'VnArialH', 'ArialMT'].map(fontEncoding), ['vni', 'vni', 'tcvn3', 'tcvn3', null]);
+  // a line typed for a line of strokes: Latin to its length (a width factor), its capitals under the tone marks
+  const box = [0, 0, 1000, 130];
+  const e = lineText('Hố ga hiện trạng', box, { styles: { latin: 'MCP-ARIAL', cjk: 'MCP-SIMSUN' }, width: arialWidth });
+  assert.ok(e.height > 60 && e.height < 110 && e.at[1] > 0, JSON.stringify(e));
+  assert.ok(near(arialWidth('Hố ga hiện trạng', e.height) * (e.width_factor ?? 1), 1000, 1000 * 0.06), JSON.stringify(e));
+  const c = lineText('现状检查井', [0, 0, 1000, 220], { styles: { latin: 'MCP-ARIAL', cjk: 'MCP-SIMSUN' }, width: arialWidth });
+  assert.ok(c.style === 'MCP-SIMSUN' && near(c.height, 1000 / 5 / 1.43, 0.01) && c.width_factor === undefined);
+  assert.equal(mixedMtext('Bó vỉa\n现状路缘石'), 'Bó vỉa\n{\\fSimSun|b0|i0|c134|p2;现状路缘石}');
+  // rows: two lines, a dot under the second joins it
+  const it = (b) => ({ box: b });
+  assert.equal(rowsOf([it([0, 10, 5, 15]), it([6, 10, 10, 15]), it([0, 0, 5, 5]), it([2, -1.5, 3, -0.8])]).length, 2);
+  // an encrypted file is refused with a reason
+  const enc = new TextEncoder().encode('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer << /Size 2 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n47\n%%EOF\n');
+  assert.throws(() => openPdf(enc), /encrypted/);
+});
+
+test('PDF drawings: split values, slanted dimensions, fills with holes, white masks, forms, viewport units', async () => {
+  const { openPdf, readPage, arialWidth } = await import('../src/pdf.mjs');
+  const { pageToDrawing } = await import('../src/pdfdraw.mjs');
+  const k = 100 * 25.4 / 72;
+  const f = (v) => v.toFixed(3);
+  // an arrow: its tip, and the unit vector from the tip to its base
+  const arrow = (t, d) => {
+    const b = [t[0] + d[0] * 2.2, t[1] + d[1] * 2.2], n = [-d[1] * 0.4, d[0] * 0.4];
+    return `${f(b[0] + n[0])} ${f(b[1] + n[1])} m ${f(b[0] - n[0])} ${f(b[1] - n[1])} l ${f(t[0])} ${f(t[1])} l h f\n`;
+  };
+  // a horizontal dimension of 3600 whose value the PDF wrote in two pieces
+  const L1 = 3600 / k, h0 = [100, 300];
+  // a dimension of 3000 at 30 degrees, its value turned with it
+  const L2 = 3000 / k, u = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)], nn = [-u[1], u[0]], A = [100, 400], B = [A[0] + u[0] * L2, A[1] + u[1] * L2];
+  const tw = 4 * 0.556 * 6; // the length of the value at 6 pt (Arial digits: the font has no Widths)
+  const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], ts = [mid[0] - u[0] * tw / 2 + nn[0] * 1.2, mid[1] - u[1] * tw / 2 + nn[1] * 1.2];
+  const content = [
+    '0.2 w\n',
+    `${f(h0[0] + 2.2)} ${h0[1]} m ${f(h0[0] + L1 - 2.2)} ${h0[1]} l S\n`, arrow(h0, [1, 0]), arrow([h0[0] + L1, h0[1]], [-1, 0]),
+    `BT /F1 6 Tf ${f(h0[0] + L1 / 2 - 6.7)} ${h0[1] + 1.2} Td (36) Tj (00) Tj ET\n`,
+    `${f(A[0] + u[0] * 2.2)} ${f(A[1] + u[1] * 2.2)} m ${f(B[0] - u[0] * 2.2)} ${f(B[1] - u[1] * 2.2)} l S\n`, arrow(A, u), arrow(B, [-u[0], -u[1]]),
+    `BT /F1 6 Tf ${f(u[0])} ${f(u[1])} ${f(-u[1])} ${f(u[0])} ${f(ts[0])} ${f(ts[1])} Tm (3000) Tj ET\n`,
+    // a blue square with a square hole (even-odd), a white mask, a green fill stroked open (B does not close it)
+    '0 0 1 rg 300 100 40 40 re 310 110 20 20 re f*\n',
+    '1 1 1 rg 600 100 20 20 re f\n',
+    '0 0 0 RG 0 1 0 rg 700 100 m 720 100 l 720 120 l B\n',
+    // a form drawn in the red of its caller
+    'q 1 0 0 RG 0.5 w /Fm1 Do Q\n',
+  ].join('');
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >> /Contents 4 0 R /VP [<< /Type /Viewport /BBox [0 0 842 595] /Measure << /Type /Measure /Subtype /RL /X [<< /U (m) /C 0.35278 >>] >> >>] >>',
+    { dict: '', data: Uint8Array.from([...content].map((c) => c.charCodeAt(0) & 255)) },
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    { dict: '/Type /XObject /Subtype /Form /BBox [0 0 842 595]', data: new TextEncoder().encode('600 500 m 650 500 l S') },
+  ];
+  const page = readPage(openPdf(await makePdf(objs)), 0);
+  // the viewport's measure in metres, in mm
+  assert.ok(near(page.viewports[0].factor, 352.78, 0.01));
+  // the form's line in the caller's red
+  assert.ok(page.paths.some((p) => p.stroke && p.subs[0].pts[0][0] === 600 && p.color[0] === 255 && p.color[2] === 0), JSON.stringify(page.paths.map((p) => p.color)));
+  const r = pageToDrawing(page, { styles: { latin: 'MCP-ARIAL', cjk: 'MCP-SIMSUN' }, width: arialWidth });
+  assert.equal(r.scale.source, 'dimensions');
+  assert.equal(r.scale.scale, 100);
+  // the value in two pieces is one: 3600; the slanted dimension measures along its line
+  assert.equal(r.dims.length, 2, JSON.stringify(r.dims));
+  const slanted = r.dims.find((d) => typeof d.direction === 'number');
+  assert.ok(slanted && near(slanted.direction, 30, 0.01) && slanted.kind === 'linear', JSON.stringify(r.dims));
+  assert.ok(!r.texts.some((t) => /^(36|00|3600|3000)$/.test(t.text)), JSON.stringify(r.texts));
+  assert.equal(r.mismatched.length, 0, JSON.stringify(r.mismatched));
+  // one hatch for the square with its hole; no hatch for the white mask; the open fill keeps its outline open
+  const hatches = r.entities.filter((e) => e.type === 'hatch');
+  assert.ok(hatches.some((h) => h.boundaries?.length === 1 && near(Math.abs(h.boundary[0][0] - 300 * k), 0, 1) && h.color?.[2] === 255), JSON.stringify(hatches));
+  assert.ok(!hatches.some((h) => near(h.boundary[0][0], 600 * k, 1)));
+  assert.ok(r.entities.some((e) => e.type === 'polyline' && e.points.length === 3 && !e.closed));
+  assert.ok(hatches.some((h) => h.color?.[1] === 255));
+});
+
 test('columns in eccentric compression: random eccentricity, second order, large and small eccentricity', () => {
   const mat = { c: CONCRETE.B20, s: STEEL['CB300-V'] };
   // axial only: the random eccentricity max(l0/600, h/30, 10) = 10 mm is taken
@@ -3431,8 +3668,8 @@ async function smoke() {
     const list = await rpc('tools/list', {});
     assert.ok(list.result, list.error?.message);
     const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.length, 83, names.join(','));
-    for (const t of ['draw_plan', 'screenshot', 'install_autocad_bridge', 'quantity_takeoff', 'draw_electrical_plan', 'draw_plumbing_plan', 'plumbing_calc', 'measure_model', 'verify_quantities', 'list_views', 'standardize_layers', 'close_drawing', 'read_plan', 'revision_cloud', 'compare_drawings', 'stretch_entities', 'replace_text', 'convert_vietnamese_text', 'describe_drawing', 'check_annotations', 'list_texts', 'update_texts', 'clean_drawing', 'describe_folder', 'manage_images', 'retitle_view', 'update_title_blocks', 'lighting_calc', 'draw_key_plan', 'draw_detail_callout']) assert.ok(names.includes(t));
+    assert.equal(names.length, 85, names.join(','));
+    for (const t of ['draw_plan', 'screenshot', 'install_autocad_bridge', 'quantity_takeoff', 'draw_electrical_plan', 'draw_plumbing_plan', 'plumbing_calc', 'measure_model', 'verify_quantities', 'list_views', 'standardize_layers', 'close_drawing', 'read_plan', 'revision_cloud', 'compare_drawings', 'stretch_entities', 'replace_text', 'convert_vietnamese_text', 'describe_drawing', 'check_annotations', 'list_texts', 'update_texts', 'clean_drawing', 'describe_folder', 'manage_images', 'retitle_view', 'update_title_blocks', 'lighting_calc', 'draw_key_plan', 'draw_detail_callout', 'import_pdf', 'retype_pdf_text']) assert.ok(names.includes(t));
     const ping = await rpc('tools/call', { name: 'ping', arguments: {} });
     assert.equal(ping.result.isError, true);
     assert.match(ping.result.content[0].text, /Cannot connect to AutoCAD/);

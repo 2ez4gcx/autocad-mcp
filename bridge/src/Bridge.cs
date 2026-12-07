@@ -86,7 +86,7 @@ namespace AcadMcp
 
     public static class Bridge
     {
-        public static readonly string VERSION = "1.6.0";
+        public static readonly string VERSION = "1.7.0";
         const int MaxRequestBytes = 64 * 1024 * 1024;
 
         static Control _ui;
