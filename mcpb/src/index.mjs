@@ -24,6 +24,7 @@ import { buildPlan, planAssumptions, PlanError } from './plan.mjs';
 import { capsWidth, coverSheet, detailCallout, dimStyleName, drawingList, FIELD, fitScale, PROJECT_PROPS, projectValues, titleBlockFits, layerSpecs, layerStyles, LAYERS, PAPERS, ROLE, styleParams, TEXT_STYLE, setDrawingLanguage, titleBlock, viewStyles, viewTitle, ROOM } from './standards.mjs';
 import { beamDetail, beamSchedule, footingDetail, framingPlan, rcSection, rebarSchedule, structureNotes } from './structure.mjs';
 import { symbolDef } from './symbols.mjs';
+import { planSymbolBlocks } from './plansymbols.mjs';
 import { doorSchedule } from './doors.mjs';
 import { roofPlan } from './roof.mjs';
 import { pitchedRoofPlan } from './roofs.mjs';
@@ -1937,6 +1938,49 @@ server.registerTool('define_block', {
   },
   annotations: EDIT,
 }, async (args) => text(await call('define_block', withStyles(args))));
+
+server.registerTool('insert_plan_symbols', {
+  description:
+    'Furniture of a SketchUp model as blocks: reads the JSON file of SketchUp MCP plan_symbols (json_path) and makes one ' +
+    'block per kind of piece and one insert per piece at its place, turn and mirror, on its layer (A-FURN loose furniture, ' +
+    'A-FLOR-CASE joinery, A-FLOR-FIXT sanitary, A-EQPM equipment, cut lines A-FURN-CUT inside the blocks). Use it to draw ' +
+    'the furniture of a plan made from a 3D model: never trace furniture as loose lines or outlines. prefix goes before ' +
+    'every block name (default "SU-") so the pieces of two models never share a block; offset [dx, dy] moves them onto ' +
+    'the plan; layers {from: to} renames layers; tag_layers puts each piece on the tag of the model; only [symbol names]; ' +
+    'replace redefines blocks of the same name already in the drawing (otherwise those are kept and named in the result). ' +
+    'dry_run lists what would be drawn. Two Undo steps: the blocks, then the inserts.',
+  inputSchema: {
+    json_path: Str, prefix: opt(Str), offset: opt(Point), layers: opt(z.record(z.string(), z.string())),
+    tag_layers: z.boolean().default(false), only: opt(z.array(z.string())), replace: z.boolean().default(false),
+    dry_run: z.boolean().default(false),
+  },
+  annotations: EDIT,
+}, async (args) => {
+  let data;
+  try {
+    data = JSON.parse(await fs.readFile(path.resolve(args.json_path), 'utf8'));
+  } catch (e) {
+    return text({ error: `cannot read ${args.json_path}: ${e.message}` });
+  }
+  let r;
+  try {
+    r = planSymbolBlocks(data, { prefix: args.prefix ?? 'SU-', offset: args.offset, layers: args.layers, tag_layers: args.tag_layers, only: args.only });
+  } catch (e) {
+    return text({ error: e.message });
+  }
+  const out = { ...r.summary, warnings: r.warnings.length ? r.warnings : undefined };
+  if (args.dry_run || !r.blocks.length) return text({ ...out, dry_run: args.dry_run || undefined, drawn: 0, layers: r.layers });
+  const styles = withStyles({}).layer_styles;
+  return text(await exclusive(async () => {
+    const d = await sendNow('define_blocks', { blocks: r.blocks.map((b) => ({ ...b, replace: args.replace, layer_styles: styles })) });
+    const kept = d?.kept?.length ? d.kept : undefined;
+    const w = await sendNow('draw_entities', { entities: r.inserts, layer_styles: styles });
+    return {
+      ...out, drawn: w.count, bounds: w.bounds, defined: d?.defined?.length ?? 0,
+      kept: kept ? { names: kept, note: 'already in the drawing and kept as they were: pass replace=true to redefine them, or another prefix' } : undefined,
+    };
+  }));
+});
 
 server.registerTool('transform_entities', {
   description:

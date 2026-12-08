@@ -9,6 +9,7 @@ import { buildPlan, hull, planAssumptions, PlanError, uStairGeom } from '../src/
 import { beamDetail, beamSchedule, footingDetail, framingPlan, kgPerM, rcSection, rebarSchedule, structureNotes } from '../src/structure.mjs';
 import { coverSheet, drawingList, fitScale, layerSpecs, layerStyles, ROLE, styleParams, titleBlock } from '../src/standards.mjs';
 import { symbolDef } from '../src/symbols.mjs';
+import { cadName, planSymbolBlocks } from '../src/plansymbols.mjs';
 import { doorSchedule } from '../src/doors.mjs';
 import { roofPlan } from '../src/roof.mjs';
 import { stairDetail } from '../src/stair.mjs';
@@ -29,6 +30,57 @@ const test = (name, fn) => tests.push([name, fn]);
 const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
 const hasPt = (pts, p, tol = 1e-6) => pts.some((q) => near(q[0], p[0], tol) && near(q[1], p[1], tol));
 const area = (pts) => Math.abs(pts.reduce((s, p, i) => s + p[0] * pts[(i + 1) % pts.length][1] - pts[(i + 1) % pts.length][0] * p[1], 0) / 2);
+
+test('plan symbols of SketchUp: one block per kind, inserts with turn and mirror, layers', () => {
+  const data = {
+    unit: 'mm',
+    symbols: [
+      { name: 'Chair 01', label: 'Chair', size: [520, 540, 820], base: [0, 0], layer: 'A-FURN', entities: [
+        { type: 'polyline', points: [[-260, -270], [260, -270], [260, 270], [-260, 270]], closed: true, layer: '0' },
+        { type: 'polyline', points: [[-200, 200]], layer: '0' }, { type: 'mesh' }] },
+      { name: 'Counter:A', size: [4056, 914, 1100], entities: [
+        { type: 'polyline', points: [[0, 0], [4056, 0]], layer: 'A-FURN-CUT' }, { type: 'circle', center: [0, 0], radius: 50, layer: '0' }] },
+      { name: 'Counter;A', entities: [{ type: 'line', from: [0, 0], to: [1, 1] }] },
+      { name: 'Unused', entities: [{ type: 'line', from: [0, 0], to: [1, 1] }] },
+      { name: 'Empty', entities: [] },
+    ],
+    instances: [
+      ...Array.from({ length: 19 }, (_, i) => ({ symbol: 'Chair 01', at: [i * 600, 0], rotation: 90, scale: [1, 1], layer: 'A-FURN', tag: 'FN-01 Chair' })),
+      { symbol: 'Chair 01', at: [0, 2000], rotation: 270, scale: [1, -1], mirror: true, layer: 'A-FURN' },
+      { symbol: 'Counter:A', at: [5000, 5000], rotation: 0, scale: [1, 1], layer: 'A-FLOR-CASE' },
+      { symbol: 'Counter;A', at: [0, 0], layer: 'A-FLOR-CASE' },
+      { symbol: 'Nope', at: [0, 0] },
+      { symbol: 'Empty', at: [0, 0] },
+    ],
+    unnamed: [{ symbol: 'Chair 01', count: 20 }],
+  };
+  const r = planSymbolBlocks(data, { prefix: 'SU-', offset: [100, 200] });
+  assert.deepEqual(r.blocks.map((b) => b.name), ['SU-Chair 01', 'SU-Counter_A', 'SU-Counter_A_2', 'SU-Unused']);
+  assert.equal(r.blocks[0].entities.length, 1);
+  assert.equal(r.blocks[0].description, 'Chair 520x540x820');
+  assert.equal(r.blocks[1].entities[0].layer, 'A-FURN-CUT');
+  assert.equal(r.blocks[1].entities[1].layer, '0');
+  assert.equal(r.summary.pieces, 22);
+  assert.deepEqual(r.summary.by_symbol[0], { name: 'SU-Chair 01', count: 20 });
+  assert.deepEqual(r.summary.by_layer, { 'A-FURN': 20, 'A-FLOR-CASE': 2 });
+  assert.equal(r.summary.unnamed, 20);
+  const m = r.inserts.find((i) => i.at[1] === 2200);
+  assert.deepEqual(m, { type: 'block', name: 'SU-Chair 01', at: [100, 2200], rotation: 270, scale: [1, -1], layer: 'A-FURN' });
+  assert.deepEqual(r.inserts[0].at, [100, 200]);
+  assert.ok(r.layers.includes('A-FURN-CUT') && r.layers.includes('A-FLOR-CASE'));
+  assert.ok(r.warnings.some((w) => /1 pieces name no symbol/.test(w)));
+  assert.ok(r.warnings.some((w) => /2 entities .* left out/.test(w)));
+  assert.ok(r.warnings.some((w) => /1 symbols have no piece/.test(w)));
+  assert.ok(r.warnings.some((w) => /symbol Empty has nothing to draw/.test(w)));
+  // tags of the model as layers, a layer renamed, one kind only
+  const t = planSymbolBlocks(data, { tag_layers: true, layers: { 'A-FURN-CUT': 'I-CUT' }, only: ['Chair 01', 'Counter:A'] });
+  assert.equal(t.inserts[0].layer, 'FN-01 Chair');
+  assert.equal(t.inserts[0].name, 'Chair 01');
+  assert.equal(t.blocks[1].entities[0].layer, 'I-CUT');
+  assert.equal(t.inserts.length, 21);
+  assert.equal(cadName(' a<b>|c '), 'a_b__c');
+  assert.throws(() => planSymbolBlocks({}), /not a plan_symbols file/);
+});
 
 test('hull of a square with an inner point', () => {
   const h = hull([[0, 0], [2, 0], [2, 2], [0, 2], [1, 1]]);
@@ -3668,7 +3720,8 @@ async function smoke() {
     const list = await rpc('tools/list', {});
     assert.ok(list.result, list.error?.message);
     const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.length, 85, names.join(','));
+    assert.equal(names.length, 86, names.join(','));
+    assert.ok(names.includes('insert_plan_symbols'));
     for (const t of ['draw_plan', 'screenshot', 'install_autocad_bridge', 'quantity_takeoff', 'draw_electrical_plan', 'draw_plumbing_plan', 'plumbing_calc', 'measure_model', 'verify_quantities', 'list_views', 'standardize_layers', 'close_drawing', 'read_plan', 'revision_cloud', 'compare_drawings', 'stretch_entities', 'replace_text', 'convert_vietnamese_text', 'describe_drawing', 'check_annotations', 'list_texts', 'update_texts', 'clean_drawing', 'describe_folder', 'manage_images', 'retitle_view', 'update_title_blocks', 'lighting_calc', 'draw_key_plan', 'draw_detail_callout', 'import_pdf', 'retype_pdf_text']) assert.ok(names.includes(t));
     const ping = await rpc('tools/call', { name: 'ping', arguments: {} });
     assert.equal(ping.result.isError, true);

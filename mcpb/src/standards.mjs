@@ -28,6 +28,7 @@ const LAYER_TABLE = [
   ['A-WALL-FNSH', 30, 'Continuous', 0.35, true, 'Wall finish bands (interior plans)', 'Dải hoàn thiện tường (mặt bằng nội thất)', 'wall_finish'],
   ['A-FLOR-FIXT', 5, 'Continuous', 0.18, true, 'Sanitary fixtures', 'Thiết bị vệ sinh', 'fixture'],
   ['A-FURN', 8, 'Continuous', 0.18, true, 'Furniture', 'Nội thất', 'furniture'],
+  ['A-FURN-CUT', 7, 'Continuous', 0.35, true, 'Furniture and joinery cut at the plan height', 'Nét cắt đồ nội thất, đồ gỗ', 'furniture_cut'],
   ['A-FLOR-CASE', 30, 'Continuous', 0.25, true, 'Built-in joinery (casework)', 'Đồ gỗ đóng tại chỗ', 'casework'],
   ['A-CLNG', 7, 'Continuous', 0.25, true, 'Ceiling outlines and steps', 'Đường trần, giật cấp trần', 'ceiling'],
   ['A-CLNG-PATT', 8, 'Continuous', 0.09, true, 'Ceiling hatch', 'Hatch trần', 'ceiling_hatch'],
